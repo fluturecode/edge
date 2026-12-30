@@ -26,9 +26,9 @@ export interface ComplianceConfig {
   escalateThreshold?: number;
   /** 0-100. Transactions above this score are blocked. Default: 70 */
   blockThreshold?:    number;
-  /** Enable OFAC/sanctions screening. Default: true */
+  /** Not currently read by the engine. Screening comes from `providers`. */
   sanctionsEnabled?:  boolean;
-  /** Enable AML pattern detection. Default: true */
+  /** Not currently read by the engine. Screening comes from `providers`. */
   amlEnabled?:        boolean;
   /** Custom risk providers — called in order, results are merged */
   providers?:         RiskProvider[];
@@ -97,6 +97,7 @@ export function createFireblocksComplianceProvider(
           score:     50,
           reason:    `Compliance screening unavailable — escalating for manual review. Error: ${error instanceof Error ? error.message : String(error)}`,
           provider:  'fireblocks',
+          metadata:  { unavailable: true },
         });
       }
 
@@ -146,12 +147,19 @@ export function createChainalysisProvider(
           score:     50,
           reason:    `Chainalysis screening unavailable — escalating for manual review.`,
           provider:  'chainalysis',
+          metadata:  { unavailable: true },
         });
       }
 
       return signals;
     },
   };
+}
+
+// Hex addresses are case-insensitive; other formats (e.g. base58) are not.
+function sameAddress(a: string, b: string): boolean {
+  const fold = (v: string) => (/^0x[0-9a-f]+$/i.test(v) ? v.toLowerCase() : v);
+  return fold(a) === fold(b);
 }
 
 export class ComplianceEngine {
@@ -176,22 +184,8 @@ export class ComplianceEngine {
   ): Promise<ComplianceResult> {
     const screenedAt = Date.now();
 
-    // ── Allowlist check (fast path) ────────────────────────────────────────
-    if (this.config.allowlist.includes(destinationAddress)) {
-      return {
-        allowed:        true,
-        requiresReview: false,
-        riskLevel:      'LOW',
-        riskScore:      0,
-        signals:        [],
-        reason:         'Address on compliance allowlist',
-        screenedAt,
-        destination:    destinationAddress,
-      };
-    }
-
     // ── Blocklist check (fast path) ────────────────────────────────────────
-    if (this.config.blocklist.includes(destinationAddress)) {
+    if (this.config.blocklist.some(entry => sameAddress(entry, destinationAddress))) {
       return {
         allowed:        false,
         requiresReview: false,
@@ -206,6 +200,20 @@ export class ComplianceEngine {
         reason:      'Address on compliance blocklist — transaction blocked',
         screenedAt,
         destination: destinationAddress,
+      };
+    }
+
+    // ── Allowlist check (fast path) ────────────────────────────────────────
+    if (this.config.allowlist.some(entry => sameAddress(entry, destinationAddress))) {
+      return {
+        allowed:        true,
+        requiresReview: false,
+        riskLevel:      'LOW',
+        riskScore:      0,
+        signals:        [],
+        reason:         'Address on compliance allowlist',
+        screenedAt,
+        destination:    destinationAddress,
       };
     }
 
@@ -225,6 +233,7 @@ export class ComplianceEngine {
             score:     50,
             reason:    `Provider "${provider.name}" failed — escalating for review.`,
             provider:  provider.name,
+            metadata:  { unavailable: true },
           });
         }
       })
@@ -246,7 +255,9 @@ export class ComplianceEngine {
     // ── Decision ───────────────────────────────────────────────────────────
     const isCritical  = highestLevel === 'CRITICAL' || compositeScore >= 100;
     const isBlocked   = isCritical || compositeScore >= this.config.blockThreshold;
-    const isEscalated = !isBlocked && compositeScore >= this.config.escalateThreshold;
+    // An unavailable provider means the address was not screened.
+    const unavailable = allSignals.some(s => s.metadata?.unavailable === true);
+    const isEscalated = !isBlocked && (unavailable || compositeScore >= this.config.escalateThreshold);
 
     const reason = isCritical
       ? `Transaction blocked — critical compliance risk detected (score: ${compositeScore}/100)`

@@ -16,6 +16,7 @@ export interface PendingIntent {
   retryCount:      number;
   lastError?:      string;
   settlementResult?: unknown;    // Fireblocks response on success
+  edgePassId?:     string;
 }
 
 export class IdempotencyRegistry {

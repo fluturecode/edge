@@ -12,6 +12,11 @@ import {
   IdentityBoundEdgePass,
 } from '../compliance/DynamicIdentityBinding';
 import { EdgePass } from './EdgePass';
+import { PolicyEngine } from './PolicyEngine';
+import { EDGE_ERROR_CODES } from './ExecutionEngine';
+
+// Keys currently being processed, per registry. Single process only.
+const inFlight = new WeakMap<IdempotencyRegistry, Set<string>>();
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -116,7 +121,9 @@ export function createWithFireblocks<TSettlement>(
   const registry   = options.registry  ?? globalRegistry;
   const maxRetries = options.maxRetries ?? 3;
 
-  return async (request) => {
+  const run = async (
+    request: TransactionRequest & { amountUSD: string; destinationAddress: string }
+  ): Promise<WithFireblocksResult<TSettlement>> => {
     const baseAudit: Record<string, unknown> = {
       idempotencyKey:     options.idempotencyKey,
       merchant:           request.merchant,
@@ -160,6 +167,26 @@ export function createWithFireblocks<TSettlement>(
     }
 
     // ── Step 1: Idempotency check ──────────────────────────────────────────
+    const key = options.idempotencyKey;
+    const prior = registry.get(key);
+    const refuse = (code: string, reason: string): WithFireblocksResult<TSettlement> => ({
+      outcome:    { status: 'error', code, reason, auto: false },
+      intent:     prior,
+      auditEntry: { ...baseAudit, phase: code, reason },
+    });
+
+    // One key identifies one payment. Returning an earlier result for a
+    // different payment would report it as paid.
+    if (prior && (
+      prior.merchant           !== request.merchant ||
+      prior.amount             !== request.amount ||
+      prior.amountUSD          !== request.amountUSD ||
+      prior.destinationAddress !== request.destinationAddress ||
+      (prior.edgePassId !== undefined && prior.edgePassId !== pass.id)
+    )) {
+      return refuse('IDEMPOTENCY_KEY_REUSE', `Intent "${key}" was recorded for a different payment. Use a new key.`);
+    }
+
     // If already settled, return early — no duplicate execution
     if (registry.isSettled(options.idempotencyKey)) {
       const existing = registry.get(options.idempotencyKey)!;
@@ -200,8 +227,29 @@ export function createWithFireblocks<TSettlement>(
       };
     }
 
-    // ── Step 2: Edge policy validation on Sui ──────────────────────────────
-    const outcome = await sdk.execute(pass, request, signer);
+    if (prior && (prior.phase === 'SETTLING' || !prior.edgeDigest)) {
+      return refuse(
+        'RECONCILIATION_REQUIRED',
+        `Intent "${key}" has an unresolved ${prior.edgeDigest ? 'settlement' : 'authorization'}` +
+        `${prior.lastError ? ` (${prior.lastError})` : ''}. Check the chain and the provider, then call registry.clear("${key}") if it is safe to start again.`
+      );
+    }
+
+    // ── Step 2: Edge authorization on Sui ──────────────────────────────────
+    let outcome: TransactionOutcome;
+    if (prior) {
+      // Budget was already consumed for this intent; do not authorize twice.
+      // Revocation and expiry are rechecked against the supplied snapshot.
+      if (!PolicyEngine.isValid(pass)) {
+        const reason = 'EdgePass is inactive or expired; the pending settlement was not resumed';
+        const auditEntry = { ...baseAudit, phase: 'EDGE_BLOCKED', reason, edgeDigest: prior.edgeDigest };
+        await options.onBlocked?.({ request, reason, auditEntry });
+        return { outcome: { status: 'blocked', reason, auto: false }, edgeDigest: prior.edgeDigest, intent: prior, auditEntry };
+      }
+      outcome = { status: 'approved', digest: prior.edgeDigest, auto: true };
+    } else {
+      outcome = await sdk.execute(pass, request, signer);
+    }
     baseAudit.edgeStatus = outcome.status;
 
     if (outcome.status === 'escalated') {
@@ -217,6 +265,22 @@ export function createWithFireblocks<TSettlement>(
     }
 
     if (outcome.status === 'error') {
+      const retryable =
+        outcome.code === EDGE_ERROR_CODES.NOT_SUBMITTED ||
+        outcome.code === EDGE_ERROR_CODES.EXECUTION_FAILED;
+      if (!retryable) {
+        // Budget may have been consumed. Hold the key until reconciled.
+        registry.register({
+          idempotencyKey:     key,
+          edgeDigest:         '',
+          edgePassId:         pass.id,
+          merchant:           request.merchant,
+          amount:             request.amount,
+          amountUSD:          request.amountUSD,
+          destinationAddress: request.destinationAddress,
+        });
+        registry.failed(key, `authorization status unknown${outcome.digest ? `, digest ${outcome.digest}` : ''}`);
+      }
       const auditEntry = { ...baseAudit, phase: 'EDGE_ERROR', reason: outcome.reason };
       return { outcome, auditEntry };
     }
@@ -225,6 +289,7 @@ export function createWithFireblocks<TSettlement>(
     const intent = registry.register({
       idempotencyKey:     options.idempotencyKey,
       edgeDigest:         outcome.digest,
+      edgePassId:         pass.id,
       merchant:           request.merchant,
       amount:             request.amount,
       amountUSD:          request.amountUSD,
@@ -368,6 +433,27 @@ export function createWithFireblocks<TSettlement>(
         intent:          failedIntent,
         auditEntry:      failureAudit,
       };
+    }
+  };
+
+  return async (request) => {
+    const key = options.idempotencyKey;
+    let keys = inFlight.get(registry);
+    if (!keys) inFlight.set(registry, (keys = new Set()));
+
+    if (keys.has(key)) {
+      const reason = `Intent "${key}" is already being processed.`;
+      return {
+        outcome:    { status: 'error', code: 'INTENT_IN_FLIGHT', reason, auto: false },
+        auditEntry: { idempotencyKey: key, phase: 'INTENT_IN_FLIGHT', reason },
+      };
+    }
+
+    keys.add(key);
+    try {
+      return await run(request);
+    } finally {
+      keys.delete(key);
     }
   };
 }
