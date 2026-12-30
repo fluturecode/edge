@@ -12,7 +12,7 @@ export type { IntentPhase, PendingIntent } from './core/IdempotencyRegistry';
 
 // Hardened withFireblocks HOF
 export { createWithFireblocks } from './core/withFireblocks';
-export type { WithFireblocksOptions, WithFireblocksResult } from './core/withFireblocks';
+export type { WithFireblocksOptions, WithFireblocksResult, SettlementTerms, SettlementRequest } from './core/withFireblocks';
 
 // Compliance engine — 6th EdgePass dimension
 export {

@@ -352,7 +352,7 @@ async function main() {
   });
 
   for (const [label, riskScore, sanctioned, status] of [
-    ['block', 100, true, 'blocked'], ['review', 70, false, 'escalated'],
+    ['block', 100, true, 'blocked'], ['review', 50, false, 'escalated'],
   ] as const) {
     await test(`a compliance ${label} makes no on-chain call`, async () => {
       const h = harness({ compliance: screening({ riskScore, isSanctioned: () => sanctioned }, []) });

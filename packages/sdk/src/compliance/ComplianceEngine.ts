@@ -44,9 +44,9 @@ export interface RiskProvider {
 }
 
 /**
- * Built-in Fireblocks compliance provider.
- * Uses Fireblocks' internal AML/OFAC screening APIs.
- * Requires a Fireblocks API client to be passed in.
+ * Adapter for a screening function that you supply, reported as the
+ * "fireblocks" provider. The SDK makes no Fireblocks API calls: screeningFn is
+ * responsible for obtaining and returning the result.
  */
 export function createFireblocksComplianceProvider(
   screeningFn: (address: string) => Promise<{ riskScore: number; isSanctioned: boolean; amlFlags: string[] }>
