@@ -4,6 +4,39 @@ All notable changes to `@edge-protocol/sdk` are documented here.
 
 ---
 
+## [Unreleased] — proposed 2.1.0
+
+### Changed behaviour (read before upgrading)
+
+- `onChainDenials` now defaults to **`false`**. Blocked requests are no longer submitted, so `blocked` outcomes have no `digest`/`abortCode` unless you set it to `true`.
+- A diagnostic submission that succeeds is now `error` / `UNEXPECTED_EXECUTION` (it consumed budget). It was reported as `blocked`.
+- Zero, negative, non-`bigint` and over-`u64` amounts are blocked. `create()` rejects non-`bigint` money fields and non-integer counts and durations.
+- `approved` now requires the signer to return a digest and no failed result. `revoke()` throws on a failed result.
+- `fetch()` rejects objects that are not from the configured package.
+- `createWithFireblocks`: retries reuse the authorization; a key reused for a different payment, a concurrent duplicate, or an unknown authorization result returns `error` instead of executing.
+- `ComplianceEngine`: the blocklist wins over the allowlist, hex addresses match case-insensitively, and a failed provider forces review.
+- `parseDynamicJWT` rejects tokens without a numeric `exp`.
+
+### Fixed
+
+- ESM `import` failed with `ERR_PACKAGE_PATH_NOT_EXPORTED`.
+- Simulation approved past the velocity cap once a window had elapsed.
+- Short or mixed-case forms of an approved address were blocked.
+- Error messages claimed a transaction was not submitted when that was unknown.
+- A rejected async event listener caused an unhandled rejection.
+- `WalrusAudit.write()` threw while reading the result of a successful upload.
+- React hooks did not refetch when `network` changed.
+- The published package contained stale test and e2e files.
+
+### Added
+
+- `EDGE_ERROR_CODES` / `EdgeErrorCode` exports, with `NOT_SUBMITTED`, `EXECUTION_FAILED`, `UNKNOWN_STATUS` and `UNEXPECTED_EXECUTION`.
+- Optional `digest` and `abortCode` on `error` outcomes.
+- `PolicyEngine.isValidAmount()`; `verifyFn` receives the raw token; `PendingIntent.edgePassId`.
+- `enokiApiKey` is optional. `engines.node` is `>=22.12.0`.
+
+---
+
 ## [2.0.0] — 2026-08-19
 
 ### Breaking
