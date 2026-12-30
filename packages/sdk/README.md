@@ -150,7 +150,7 @@ async function run(issuer: Signer, agent: Signer, merchant: string) {
 |---|---|---|
 | `createWithFireblocks` | Takes destination and value from your lookup, screens, authorizes once per idempotency key, then calls `settle` | The lookup, the provider call, a durable store, provider-side deduplication |
 | `ComplianceEngine` | Combines risk signals into allow, review or block | The screening provider. With none configured, everything passes |
-| `parseDynamicJWT` | Reads Dynamic identity claims | `verifyFn` for signature checks. **Without it, tokens are not authenticated** |
+| `parseDynamicJWT` | Reads Dynamic identity claims | A required `verifyFn` that checks the signature, issuer and audience |
 | `WalrusAudit` | Writes and reads audit bundles | A funded signer. Nothing is written automatically; storage expires |
 
 The default idempotency registry is in memory: it does not survive restarts or coordinate workers. A failed settlement does not restore on-chain budget.

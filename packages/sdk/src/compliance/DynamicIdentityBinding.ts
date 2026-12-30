@@ -50,11 +50,11 @@ export interface IdentityBoundEdgePass extends EdgePassObjectV2 {
 // ── JWT verification ───────────────────────────────────────────────────────────
 
 /**
- * Parse a Dynamic JWT and, if `verifyFn` is given, verify it.
+ * Parse a Dynamic JWT and verify it with your `verifyFn`.
  *
- * WITHOUT `verifyFn` THE SIGNATURE IS NOT CHECKED: anyone can forge the token.
- * In production always pass a `verifyFn` that validates the raw token against
- * your Dynamic environment's JWKS, including issuer and audience.
+ * The SDK does not check the signature itself. `verifyFn` is required and must
+ * validate the raw token against your Dynamic environment's JWKS, including
+ * issuer and audience. One that returns true without doing so accepts forgeries.
  *
  * @example
  * const identity = await parseDynamicJWT(token, async (_payload, rawToken) =>
@@ -62,9 +62,13 @@ export interface IdentityBoundEdgePass extends EdgePassObjectV2 {
  * );
  */
 export async function parseDynamicJWT(
-  token:     string,
-  verifyFn?: (payload: DynamicJWTPayload, token: string) => Promise<boolean>
+  token:    string,
+  verifyFn: (payload: DynamicJWTPayload, token: string) => Promise<boolean>
 ): Promise<DynamicIdentity> {
+  if (typeof verifyFn !== 'function') {
+    throw new Error('DynamicIdentity: verifyFn is required to check the token signature');
+  }
+
   // Decode JWT payload (base64url)
   const parts = token.split('.');
   if (parts.length !== 3) {
@@ -99,12 +103,9 @@ export async function parseDynamicJWT(
     );
   }
 
-  // Optional signature verification
-  if (verifyFn) {
-    const valid = await verifyFn(payload, token);
-    if (!valid) {
-      throw new Error('DynamicIdentity: JWT signature verification failed');
-    }
+  // Signature verification, delegated to the caller
+  if (!(await verifyFn(payload, token))) {
+    throw new Error('DynamicIdentity: JWT signature verification failed');
   }
 
   // Extract primary wallet
@@ -143,7 +144,7 @@ export class DynamicIdentityEngine {
    * the context of that Dynamic session.
    *
    * @example
-   * const identity = await parseDynamicJWT(userToken);
+   * const identity = await parseDynamicJWT(userToken, verifyAgainstJWKS);
    * const boundPass = DynamicIdentityEngine.bind(edgePass, identity);
    *
    * // Later — verify before executing

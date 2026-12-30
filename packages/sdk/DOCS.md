@@ -174,8 +174,6 @@ What it cannot do: there is no distributed atomicity between Sui and a provider,
 - **A shared process is not a boundary.** An agent that can write the lookup's data, hold the provider credentials or run code in the application process can redirect a payment or call the provider itself.
 - **No coins move.** Edge records an authorization; settlement happens elsewhere and can differ from it.
 
-The static `EdgePass.withFireblocks()` is deprecated: it still takes `destinationAddress` and `amountUSD` from the request, screens nothing and has no idempotency.
-
 ### `ComplianceEngine`
 
 Takes the highest signal score: block at `blockThreshold` (70), review at `escalateThreshold` (30). The blocklist wins over the allowlist. A provider that fails forces review. With no providers, every address not blocklisted passes. `sanctionsEnabled` and `amlEnabled` are accepted but unused. `createFireblocksComplianceProvider` and `createChainalysisProvider` wrap a screening function you write.
@@ -186,7 +184,7 @@ Takes the highest signal score: block at `blockThreshold` (70), review at `escal
 const identity = await parseDynamicJWT(token, async (_payload, rawToken) => verifyAgainstJWKS(rawToken));
 ```
 
-Without `verifyFn` the signature is not checked and the token can be forged. `bind()` attaches identity fields to a local copy of the pass; nothing is written on chain, so it is an application-level check, not protection for the pass itself.
+`verifyFn` is required. The SDK does not check the signature itself, so a verifier that returns `true` without checking accepts forged tokens. `bind()` attaches identity fields to a local copy of the pass; nothing is written on chain, so it is an application-level check, not protection for the pass itself.
 
 ### `WalrusAudit`
 

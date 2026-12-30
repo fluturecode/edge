@@ -36,7 +36,7 @@ Severity reflects possible loss or a false security assumption. "Reproduced" mea
 |---|---|---|---|---|
 | `merchant` and `destinationAddress` not bound: an approved merchant could be paired with any destination | `withFireblocks.ts` passed the request's field to `settle`. Reproduced | Critical | Application-supplied lookup | Fixed in `createWithFireblocks` |
 | `amountUSD` not bound: the request set the settlement value independently of the authorized amount | Same. Reproduced | Critical | Same lookup | Fixed in `createWithFireblocks` |
-| Deprecated `EdgePass.withFireblocks` has both fields unbound, and no screening or idempotency | `EdgePass.ts` | Critical for callers of it | Remove in 3.0.0 | **Open** (deprecated only) |
+| Deprecated `EdgePass.withFireblocks` has both fields unbound, and no screening or idempotency | `EdgePass.ts` | Critical for callers of it | Remove in 3.0.0 | Fixed (removed) |
 | Compliance ran after authorization had already debited the budget | `withFireblocks.ts`. Reproduced | High | Screen first | Fixed |
 | Source and published typings claimed use of Fireblocks' internal screening APIs; the adapter only calls the supplied function | `ComplianceEngine.ts`. Reproduced | High (false assurance) | Remove the claim | Fixed |
 | A returned digest counts as `approved` without reading effects | `ExecutionEngine.execute` | High | Confirm effects on chain | **Open**; a throw or a recognisably failed result is rejected |
@@ -53,7 +53,7 @@ Severity reflects possible loss or a false security assumption. "Reproduced" mea
 | Screening outage can approve | Score 50 passes if the review threshold is above 50. Reproduced | Medium | Force review | Fixed |
 | Blocklist bypass by hex case; allowlist overrode blocklist | `ComplianceEngine.screen`. Reproduced | Medium | Normalize; blocklist first | Fixed |
 | JWT without `exp` never expires; `verifyFn` never got the token, so could not check a signature | `parseDynamicJWT`. Reproduced | Medium | Require `exp`; pass token | Fixed |
-| JWT unverified by default; issuer check is a substring match | Same | Medium | Require `verifyFn` in a major | Documented |
+| JWT unverified by default; issuer check is a substring match | Same | Medium | Require `verifyFn` in a major | `verifyFn` now required; substring issuer check **open** |
 | `fetch` trusts any package's `edge_pass_v2` | `fetchPass`. Reproduced | Medium | Check the full type | Fixed |
 | Async listener rejection unhandled | `emit`. Reproduced | Low | Catch | Fixed |
 | Equivalent address forms blocked locally | `includes()`. Reproduced | Low | Normalize | Fixed |
@@ -125,9 +125,10 @@ The SDK imports no Fireblocks, Chainalysis or Dynamic libraries, so the coupling
 
 ## Compatibility
 
-`createWithFireblocks` breaks: it requires `resolveSettlement`, and requests must drop `destinationAddress` and `amountUSD`. No export was removed, no status added, and no contract or package ID changed. Other behaviour changes too; the list is in the [changelog](../packages/sdk/CHANGELOG.md). The ones most likely to affect a user:
+`createWithFireblocks` breaks: it requires `resolveSettlement`, and requests must drop `destinationAddress` and `amountUSD`. The static `EdgePass.withFireblocks` is removed and `parseDynamicJWT` requires `verifyFn`. No module export was removed, no status added, and no contract or package ID changed. Other behaviour changes too; the list is in the [changelog](../packages/sdk/CHANGELOG.md). The ones most likely to affect a user:
 
 - Every `createWithFireblocks` caller must change code.
+- Callers of `EdgePass.withFireblocks`, or of `parseDynamicJWT` without a verifier, must change code.
 - Code reading `digest`/`abortCode` from `blocked` must now set `onChainDenials: true`.
 - JavaScript callers passing `number` amounts are now blocked.
 - Settlement flows that retried after an unknown authorization must now reconcile and `clear` the key.

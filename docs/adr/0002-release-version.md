@@ -16,4 +16,4 @@ Propose 3.0.0, with breaking changes listed first in the changelog. No version b
 
 ## Consequences
 
-`^2.0.0` users stay on the known defects until they upgrade by hand. The release should say so, and 2.0.0 can be deprecated on npm. A major release is also the chance to remove the deprecated `EdgePass.withFireblocks`, which is still unbound; that is not done. 2.0.0 documentation promised approval resolution in 2.1, which has not been delivered.
+`^2.0.0` users stay on the known defects until they upgrade by hand. The release should say so, and 2.0.0 can be deprecated on npm. It also removes `EdgePass.withFireblocks` (ADR 0018) and requires a JWT verifier (ADR 0017). 2.0.0 documentation promised approval resolution in 2.1, which has not been delivered.

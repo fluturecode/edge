@@ -8,6 +8,8 @@ All notable changes to `@edge-protocol/sdk` are documented here.
 
 ### Breaking
 
+- Removed the static `EdgePass.withFireblocks()`. Use `createWithFireblocks`.
+- `parseDynamicJWT` requires `verifyFn` and throws without it.
 - `createWithFireblocks` requires `resolveSettlement(merchant, amount)`, returning `{ destinationAddress, amountUSD }` or `undefined`. It throws at construction without one.
 - Requests to it must not include `destinationAddress` or `amountUSD`; either returns `error` / `UNTRUSTED_SETTLEMENT_FIELDS`. Only `merchant`, `amount`, `merchantLabel` and `metadata` are read.
 - Compliance screening runs before authorization, on every attempt. A refused new payment debits nothing and records no intent. It now takes precedence over a policy `escalated` or `blocked`.

@@ -126,66 +126,6 @@ export class EdgePass {
     };
   }
 
-  /**
-   * @deprecated Use createWithFireblocks() from '@edge-protocol/sdk' instead.
-   * Adds idempotency, compliance screening, Dynamic identity binding,
-   * and structured audit trails. This method is kept for backwards
-   * compatibility and may be removed in a future major version.
-   */
-  static withFireblocks<TSettlement>(
-    pass: EdgePassObjectV2,
-    signer: { signAndExecute: (tx: Transaction) => Promise<{ digest: string }> },
-    sdk: EdgePass,
-    options: {
-      settle: (approved: {
-        edgeDigest:         string;
-        merchant:           string;
-        amount:             bigint;
-        amountUSD:          string;
-        destinationAddress: string;
-      }) => Promise<TSettlement>;
-      onEscalated?: (context: {
-        request: TransactionRequest & { amountUSD: string; destinationAddress: string };
-        reason:  string;
-      }) => Promise<void>;
-      onBlocked?: (context: {
-        request: TransactionRequest & { amountUSD: string; destinationAddress: string };
-        reason:  string;
-      }) => Promise<void>;
-    }
-  ): (request: TransactionRequest & { amountUSD: string; destinationAddress: string }) => Promise<{
-    outcome:      TransactionOutcome;
-    settlement?:  TSettlement;
-    edgeDigest?:  string;
-  }> {
-    return async (request) => {
-      const outcome = await sdk.execute(pass, request, signer);
-
-      if (outcome.status === 'approved') {
-        const settlement = await options.settle({
-          edgeDigest:         outcome.digest,
-          merchant:           request.merchant,
-          amount:             request.amount,
-          amountUSD:          request.amountUSD,
-          destinationAddress: request.destinationAddress,
-        });
-        return { outcome, settlement, edgeDigest: outcome.digest };
-      }
-
-      if (outcome.status === 'escalated') {
-        await options.onEscalated?.({ request, reason: outcome.reason });
-        return { outcome };
-      }
-
-      if (outcome.status === 'blocked') {
-        await options.onBlocked?.({ request, reason: outcome.reason });
-        return { outcome };
-      }
-
-      return { outcome };
-    };
-  }
-
   // ── Core API ──────────────────────────────────────────────────────────────────
 
   async create(

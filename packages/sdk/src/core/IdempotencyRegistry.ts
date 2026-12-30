@@ -130,5 +130,5 @@ export class IdempotencyRegistry {
   }
 }
 
-/** Singleton registry — shared across all withFireblocks() calls in a process */
+/** Singleton registry — shared across all createWithFireblocks() calls in a process */
 export const globalRegistry = new IdempotencyRegistry();

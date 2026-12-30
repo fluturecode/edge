@@ -1,6 +1,6 @@
 # ADR 0008: Require `exp`; keep verification opt-in for now
 
-Status: Proposed (2026-12-30)
+Status: Superseded by ADR 0017 (2026-12-30)
 
 ## Context
 
