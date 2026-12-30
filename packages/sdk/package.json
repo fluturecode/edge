@@ -1,19 +1,28 @@
 {
   "name": "@edge-protocol/sdk",
   "version": "2.0.0",
-  "description": "Programmable trust infrastructure for autonomous AI agents on Sui. Give agents your rules, not your keys.",
+  "description": "Delegated spending authorization for AI agents: TypeScript SDK for Sui EdgePass policy enforcement.",
   "license": "MIT",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
     ".": {
-      "require": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
     },
     "./react": {
-      "require": "./dist/react/index.js",
-      "types": "./dist/react/index.d.ts"
+      "types": "./dist/react/index.d.ts",
+      "default": "./dist/react/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "typesVersions": {
+    "*": {
+      "react": ["dist/react/index.d.ts"]
     }
+  },
+  "engines": {
+    "node": ">=22.12.0"
   },
   "files": [
     "dist",
@@ -23,9 +32,10 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc",
     "dev": "tsc --watch",
-    "test": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' src/test.ts",
+    "test": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' src/test.ts && ts-node --compiler-options '{\"module\":\"CommonJS\"}' src/regression.test.ts",
+    "test:package": "npm run build && node test/package.test.mjs",
     "prepublishOnly": "pnpm build"
   },
   "dependencies": {
