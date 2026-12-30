@@ -384,6 +384,10 @@ async function main() {
     equal(/internal[^\n]*screening APIs|Built-in Fireblocks/i.test(source), false, 'claim present');
   });
 
+  await test('the unbound EdgePass.withFireblocks helper is gone', () => {
+    equal(typeof (EdgePass as any).withFireblocks, 'undefined', 'type');
+  });
+
   console.log('\n📋 Compliance and identity');
 
   await test('blocklist wins over allowlist and ignores hex case', async () => {
@@ -407,9 +411,16 @@ async function main() {
   };
 
   await test('a token without an expiry is rejected', async () => {
-    let threw = false;
-    await parseDynamicJWT(jwt(claims)).catch(() => { threw = true; });
-    equal(threw, true, 'threw');
+    let message = '';
+    await parseDynamicJWT(jwt(claims), async () => true).catch(e => { message = e.message; });
+    equal(message.includes('"exp"'), true, `message "${message}"`);
+  });
+
+  await test('a token is rejected when no verifyFn is supplied', async () => {
+    const token = jwt({ ...claims, exp: Math.floor(Date.now() / 1000) + 60 });
+    let message = '';
+    await (parseDynamicJWT as (t: string) => Promise<unknown>)(token).catch(e => { message = e.message; });
+    equal(message.includes('verifyFn is required'), true, `message "${message}"`);
   });
 
   await test('verifyFn receives the raw token', async () => {
