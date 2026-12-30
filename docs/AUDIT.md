@@ -162,4 +162,6 @@ Other risks:
 - `create()` can throw after succeeding, inviting a duplicate pass.
 - The contract accepts `amount == 0`, consuming a velocity slot; only the SDK rejects it.
 - The React hooks are type-checked but have no tests.
-- Nothing on this branch has been run against a live network or in the web demo's browser flow.
+- Live coverage is one testnet smoke test ([steps](SMOKE_TEST.md), 2026-12-30): create, an approved payment, a local and an on-chain merchant rejection, revoke, and rejection after revocation. `createWithFireblocks`, screening, JWT checks, the other contract limits and the web demo's browser flow have not been run live.
+
+Smoke test transactions, pass `0xf115088c3ad2e7ecb04582a3d22780f1428152baaa2cef39b7b84fd5c17585ce`: approved [`DWuZ2tWP…`](https://suiscan.xyz/testnet/tx/DWuZ2tWPcab4QfjCxuuo46yQwompaZ2i8WG5fb26KT2Q), abort 3 [`AJvjoHVG…`](https://suiscan.xyz/testnet/tx/AJvjoHVG9Y7DcBytmdpj8nPXdnczCpVPMz7YgWSywz2Y), revoke [`7isbZKki…`](https://suiscan.xyz/testnet/tx/7isbZKkiwJwbELijwPGF9tn6k3axqaXrUyLeRTeGSkmA), abort 1 [`CZZhdZet…`](https://suiscan.xyz/testnet/tx/CZZhdZetZEUrwiGteWqHu3ST65jSPyN8tvSfsGXkUEpR).
