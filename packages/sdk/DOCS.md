@@ -1,7 +1,8 @@
 # @edge-protocol/sdk — Full Developer Reference
 
-> Programmable trust infrastructure for autonomous AI agents on Sui.
-> Give agents your rules, not your keys.
+> Delegated spending authorization for AI agents on Sui. Give agents your rules, not your keys.
+>
+> v2 passes exist on **testnet** only. Authorization does not move funds. This reference describes 3.0.0; see the [changelog](CHANGELOG.md) for differences.
 
 ```bash
 pnpm add @edge-protocol/sdk
@@ -13,6 +14,9 @@ pnpm add @edge-protocol/sdk
 
 - [v1 → v2 Migration Notes](#v1--v2-migration-notes)
 - [Core Concepts](#core-concepts)
+- [Signer requirements](#signer-requirements)
+- [Approving an escalated payment](#approving-an-escalated-payment)
+- [Settlement and integration helpers](#settlement-and-integration-helpers)
 - [Installation](#installation)
 - [EdgePass API](#edgepass-api)
 - [Simulation](#simulation)
@@ -57,19 +61,9 @@ If you're the one deciding how to migrate an app rather than just the SDK: **the
 
 ## Core Concepts
 
-### The Problem
-
-```
-Option A: Give the agent full wallet access  →  catastrophic risk
-Option B: Human approves every transaction  →  defeats the purpose
-Option C: Build custom policy logic         →  6-8 weeks of work
-```
-
-**EdgePass is Option D** — a programmable trust boundary enforced on-chain.
-
 ### EdgePass
 
-An EdgePass is a Sui Move object that encodes a complete trust policy. As of v2 it's a **shared** object, not an owned one — rights are expressed through an `issuer` (grants and revokes, cannot spend) and an `agent` (spends, cannot revoke or change anything) rather than through object ownership. v1 passes are still fetchable, inspectable, and revocable but cannot be created anymore.
+An EdgePass is a Sui Move object that holds a spending policy and its usage counters. As of v2 it's a **shared** object, not an owned one — rights are expressed through an `issuer` (grants and revokes, cannot spend) and an `agent` (spends, cannot revoke or change anything) rather than through object ownership. v1 passes are still fetchable, inspectable, and revocable but cannot be created anymore.
 
 ```
 budget: $500  ·  max/tx: $200  ·  escalate: >$150  ·  velocity: 20/hr  ·  merchants: [...]  ·  expiry: 48h
@@ -83,20 +77,124 @@ Every `sdk.execute()` returns one of four outcomes:
 ✅ approved   — executed on-chain, digest available
 ⚠️  escalated  — exceeds threshold, needs user approval
 🚫 blocked    — policy rejected, reason provided
-❌ error      — infrastructure failure, tx NOT submitted
+❌ error      — not authorized, or the result is unknown; check `code`
 ```
 
-> **Escalation is notify-only in 2.0.0.** `escalated` is a terminal outcome — `execute()` returns it and stops; nothing is submitted to chain, and there is currently no way to actually execute the transaction after a human approves it. Calling `execute()` again with the same request just returns `escalated` a second time (the check is purely `amount > escalateAbove`, with no notion anywhere of "already approved"). A resolve-after-approval path is planned for 2.1 — deciding whether that approval is asserted (a flag the caller sets) or proven (something cryptographically verifiable, e.g. a signed approval) is a security-sensitive API question that needs its own design, not a rushed addition here. This was never implemented in 1.x either, so it isn't a 2.0.0 regression — just a documented limitation.
+> **Escalation is notify-only.** `escalated` is a terminal outcome — `execute()` returns it and stops; nothing is submitted to chain, and there is currently no way to actually execute the transaction after a human approves it. Calling `execute()` again with the same request just returns `escalated` a second time (the check is purely `amount > escalateAbove`, with no notion anywhere of "already approved"). There is deliberately no "approved" flag the caller can set. See [Approving an escalated payment](#approving-an-escalated-payment).
 
 ### MIST
 
-All amounts are in MIST — Sui's base unit.
+All amounts are in MIST — Sui's base unit. The contract stores plain `u64` counters and never handles coins, so MIST is the SDK's convention: nothing converts to or from dollars or any token. Amounts must be positive `bigint` values that fit a `u64`. Never compute them with floating point.
 
 ```typescript
-1 SUI = 1_000_000_000 MIST
+// 1 SUI = 1_000_000_000 MIST
 import { MIST_PER_SUI } from '@edge-protocol/sdk';
 const budget = 500n * MIST_PER_SUI; // 500 SUI
 ```
+
+---
+
+## Signer requirements
+
+`create()`, `execute()` and `revoke()` take `{ signAndExecute(tx) }`. The signer resolves gas, signs and submits. It **must**:
+
+1. Throw if execution fails, with `digest` on the error if the transaction reached the chain.
+2. Resolve with `{ digest }` only after successful execution (`create()` also needs `objectId`).
+
+A wallet API that resolves for failed transactions must be wrapped. The SDK rejects the obvious violations (a failed result object, a missing digest), but it cannot detect a signer that returns a digest for a failed transaction. A complete example is in the [README](README.md#1-provide-a-signer).
+
+---
+
+## Approving an escalated payment
+
+`escalateAbove` is checked only by the SDK. To make review binding, set `maxPerTransaction = escalateAbove` on the agent's standing pass, then have the **issuer** grant a single-use pass for an approved payment:
+
+```typescript
+const approval = await sdk.create({
+  agent,
+  budget: amount,
+  maxPerTransaction: amount,
+  escalateAbove: amount,
+  velocityCap: 1,                       // one action
+  velocityWindowMs: 2 * tenMinutes,     // longer than the pass lives
+  approvedMerchants: [merchant],
+  expiryMs: tenMinutes,
+}, issuerSigner);
+```
+
+This is enforced on chain with the existing contract: only the issuer can create it, it pays one merchant once for at most `amount`, it expires, and it can be revoked. Limits to know:
+
+- It is bound to merchant and maximum amount, not to your payment intent ID. Record `approval.id` against the intent.
+- It is separate from the standing pass: its spend does not reduce that budget, and revoking one does not revoke the other.
+- `maxPerTransaction` above the review threshold on the standing pass lets an agent skip review by calling the contract directly.
+
+A first-class approval object needs a contract change; see the [roadmap](../../docs/ROADMAP.md).
+
+---
+
+## Settlement and integration helpers
+
+### `createWithFireblocks(pass, signer, sdk, options)`
+
+Looks up where the payment goes, optionally screens it, authorizes on Sui, then calls your `settle` callback. Despite the name it bundles no provider SDK.
+
+```typescript
+const pay = createWithFireblocks(pass, signer, sdk, {
+  idempotencyKey: `invoice_${invoiceId}`,   // one key per payment
+  // Required. Read from data the agent cannot write; undefined refuses the payment.
+  resolveSettlement: async (merchant, amount) => payees.find(merchant, amount),
+  // => { destinationAddress, amountUSD } | undefined
+  settle: async ({ destinationAddress, amountUSD, intent, edgeDigest }) =>
+    provider.pay({ to: destinationAddress, value: amountUSD, externalId: intent.idempotencyKey, note: edgeDigest }),
+});
+const result = await pay({ merchant, amount });   // the agent supplies nothing else
+```
+
+`settle` receives `destinationAddress` and `amountUSD` only from `resolveSettlement`. The SDK does not check that your table is correct.
+
+| Situation | Behaviour |
+|---|---|
+| Request carries `destinationAddress` or `amountUSD` | `error` / `UNTRUSTED_SETTLEMENT_FIELDS`; nothing is signed |
+| Lookup returns nothing, an incomplete entry, or throws | `error` / `NO_SETTLEMENT_TERMS`; nothing is signed |
+| Lookup answer changed for a recorded key | `error` / `SETTLEMENT_TERMS_CHANGED`; not resumed |
+| Retry after `settle` threw | Reuses the authorization; budget is not consumed again. `settle` runs again, so **the provider must deduplicate**: a timeout does not mean the payment failed |
+| Same key, different payment or pass | `error` / `IDEMPOTENCY_KEY_REUSE` |
+| Same key while in progress (same process) | `error` / `INTENT_IN_FLIGHT` |
+| Authorization result unknown | Key is held; later calls return `RECONCILIATION_REQUIRED` until you check the chain and call `registry.clear(key)` |
+| Pass snapshot inactive or expired on retry | `blocked`; pass a freshly fetched pass, since a stale snapshot hides revocation |
+| Compliance block or review | Screened before authorization, so nothing is signed or debited. A retry is screened again; if refused then, the earlier debit stays |
+
+What it cannot do: there is no distributed atomicity between Sui and a provider, the registry is in memory (lost on restart, not shared between workers), and it does not track late provider events. The default registry is shared process-wide, so keys must be unique across passes.
+
+#### What this does not protect against on chain
+
+- **Destination and settlement value are not on chain.** The contract checks the merchant address and a `u64` amount. Nothing on chain relates them to `destinationAddress` or `amountUSD`.
+- **The agent key can bypass the wrapper.** Whoever holds it can call `execute_transaction` directly: any amount up to `maxPerTransaction`, to any approved merchant, within budget and velocity, with no lookup, screening, idempotency or escalation.
+- **Screening is not enforced or recorded on chain.**
+- **A shared process is not a boundary.** An agent that can write the lookup's data, hold the provider credentials or run code in the application process can redirect a payment or call the provider itself.
+- **No coins move.** Edge records an authorization; settlement happens elsewhere and can differ from it.
+
+### `ComplianceEngine`
+
+Takes the highest signal score: block at `blockThreshold` (70), review at `escalateThreshold` (30). The blocklist wins over the allowlist. A provider that fails forces review. With no providers, every address not blocklisted passes. `sanctionsEnabled` and `amlEnabled` are accepted but unused. `createFireblocksComplianceProvider` and `createChainalysisProvider` wrap a screening function you write.
+
+### `parseDynamicJWT` and `DynamicIdentityEngine`
+
+```typescript
+const identity = await parseDynamicJWT(token, async (_payload, rawToken) => verifyAgainstJWKS(rawToken));
+```
+
+`verifyFn` is required. The SDK does not check the signature itself, so a verifier that returns `true` without checking accepts forged tokens. `bind()` attaches identity fields to a local copy of the pass; nothing is written on chain, so it is an application-level check, not protection for the pass itself.
+
+### `WalrusAudit`
+
+```typescript
+const audit = new WalrusAudit('testnet');
+const { blobId } = await audit.write(entries, pass.id, fundedKeypair);
+const stored = await audit.read(blobId);
+```
+
+Nothing calls this automatically. Blobs are public, expire after the storage epochs you pay for (default 5), and are not proof that the entries are true. Verify against chain events, and keep sensitive data out.
 
 ---
 
@@ -123,10 +221,12 @@ import { useEdgePass } from '@edge-protocol/sdk/react';
 import { EdgePass } from '@edge-protocol/sdk';
 
 const sdk = new EdgePass({
-  network:     'mainnet',   // 'mainnet' | 'testnet' | 'devnet'
-  enokiApiKey: 'YOUR_KEY',
+  network: 'testnet',       // 'mainnet' | 'testnet' | 'devnet'
+  onChainDenials: false,    // default; see execute() below
 });
 ```
+
+`enokiApiKey` is optional; the SDK does not read it.
 
 ---
 
@@ -185,7 +285,9 @@ const pass = await sdk.create(config, signer);
 
 ### `sdk.execute(pass, request, signer)` → `Promise<TransactionOutcome>`
 
-Execute a transaction against an EdgePass. Requires `EdgePassObjectV2` — v1 passes are read-only, so narrow with `isV2()` first if `pass` came from `sdk.fetch()`. Blocked and escalated decisions are validated locally — they never touch the chain, unless `onChainDenials` is enabled (default `true`), in which case a `blocked` outcome is submitted as an aborting transaction so the refusal itself carries a verifiable `digest`/`abortCode`.
+Execute a transaction against an EdgePass. Requires `EdgePassObjectV2` — v1 passes are read-only, so narrow with `isV2()` first if `pass` came from `sdk.fetch()`. Blocked and escalated decisions are made locally and nothing is submitted.
+
+`onChainDenials: true` is a **diagnostic mode**: a locally blocked call is submitted anyway so the Move abort is recorded. It is a real transaction. If chain state differs from the local check (for example, clock skew) it can succeed and consume budget, reported as `error` / `UNEXPECTED_EXECUTION`. Invalid amounts are never submitted.
 
 ```typescript
 const outcome = await sdk.execute(pass, {
@@ -408,12 +510,12 @@ import { z } from 'zod';
 
 export const purchaseTool = tool({
   description: 'Purchase within EdgePass policy boundaries',
-  parameters: z.object({ merchant: z.string(), amountSUI: z.number() }),
-  execute: async ({ merchant, amountSUI }) => {
+  parameters: z.object({ merchant: z.string(), mist: z.string().regex(/^[1-9][0-9]{0,19}$/) }),
+  execute: async ({ merchant, mist }) => {
     const safePurchase = EdgePass.withPolicy(pass, signer, sdk, async (req) => {
       return await processPayment(req);
     });
-    const { outcome } = await safePurchase({ merchant, amount: BigInt(Math.floor(amountSUI * 1e9)) });
+    const { outcome } = await safePurchase({ merchant, amount: BigInt(mist) });
     if (outcome.status !== 'approved') return { success: false, reason: outcome.reason };
     return { success: true, digest: outcome.digest };
   }
@@ -444,7 +546,7 @@ const {
   sdk,          // EdgePass instance
 } = useEdgePass({
   passId:       'YOUR_PASS_ID',
-  network:      'mainnet',
+  network:      'testnet',
   enokiApiKey:  'YOUR_KEY',
   signer,                      // optional — needed for execute()
   autoRefresh:  true,          // re-fetch after approved execute (default: true)
@@ -458,7 +560,7 @@ Lightweight hook for budget display components.
 
 ```typescript
 function BudgetBar({ passId }) {
-  const status = useBudgetStatus({ passId, network: 'mainnet', enokiApiKey: KEY });
+  const status = useBudgetStatus({ passId, network: 'testnet', enokiApiKey: KEY });
   return <progress value={status?.utilizationPct ?? 0} max={100} />;
 }
 ```
@@ -469,7 +571,7 @@ Reactive simulation hook. Re-runs whenever requests change.
 
 ```typescript
 function AgentPlanPreview({ passId, decisions }) {
-  const plan = useSimulate({ passId, network: 'mainnet', enokiApiKey: KEY }, decisions);
+  const plan = useSimulate({ passId, network: 'testnet', enokiApiKey: KEY }, decisions);
   if (!plan) return null;
   return (
     <div>
@@ -538,6 +640,7 @@ import { PolicyEngine } from '@edge-protocol/sdk';
 Requires `EdgePassObjectV2` — this is the v2-only decision engine `sdk.validate()`/`sdk.execute()` delegate to.
 
 **Validation rules (in order — matches the Move contract's assertion order in `execute_transaction`, except escalation, which the contract doesn't know about):**
+0. Amount must be a positive `bigint` that fits a `u64`
 1. Pass must be active
 2. Pass must not be expired
 3. Merchant must be in `approvedMerchants`
@@ -672,12 +775,12 @@ type TransactionOutcome =
   | { status: 'approved';  digest: string; objectId?: string; auto: true  }
   | { status: 'escalated'; reason: string;                    auto: false } // terminal — see note below
   | { status: 'blocked';   reason: string; digest?: string; abortCode?: number; auto: false }
-  | { status: 'error';     reason: string; code?: string;     auto: false };
+  | { status: 'error';     reason: string; code?: string; digest?: string; abortCode?: number; auto: false };
 ```
 
-`escalated` has no `digest` field by design — it's a terminal state in 2.0.0, not a pending one. There is no resolve-after-approval call that turns an `escalated` outcome into an `approved` one; a resolve path is planned for 2.1. See [Transaction Outcomes](#transaction-outcomes) above.
+`escalated` has no `digest` field by design — it's a terminal state, not a pending one. There is no resolve-after-approval call that turns an `escalated` outcome into an `approved` one; a resolve path is on the roadmap. See [Transaction Outcomes](#transaction-outcomes) above.
 
-`digest`/`abortCode` on `blocked` are only present when `onChainDenials` is enabled (default `true`) and the denial was actually recorded as an aborted transaction — see [Move Contract](#move-contract) for how `abortCode` maps to `ABORT_CODES`.
+`digest`/`abortCode` on `blocked` are only present when `onChainDenials` is enabled (default `false`) and the denial was actually recorded as an aborted transaction — see [Move Contract](#move-contract) for how `abortCode` maps to `ABORT_CODES`.
 
 ### `SimulationResult`
 
@@ -798,7 +901,7 @@ Merchant addresses below (`0xshuttle...` etc.) are placeholders — `approvedMer
 import { EdgePass, MIST_PER_SUI } from '@edge-protocol/sdk';
 import Anthropic from '@anthropic-ai/sdk';
 
-const sdk = new EdgePass({ network: 'mainnet', enokiApiKey: KEY });
+const sdk = new EdgePass({ network: 'testnet' });
 const pass = await sdk.create(
   EdgePass.fromTemplate('festival', {
     approvedMerchants: ['0xshuttle...', '0xhydrabar...', '0xstageaccess...'],
@@ -810,17 +913,21 @@ const pass = await sdk.create(
 
 const claude = new Anthropic();
 const response = await claude.messages.create({
-  model: 'claude-sonnet-4-6',
+  model: 'claude-sonnet-5-6',
   max_tokens: 500,
-  messages: [{ role: 'user', content: 'Plan my festival spending. Return JSON array of { merchant, amount } decisions.' }]
+  messages: [{ role: 'user', content: 'Plan my festival spending. Return a JSON array of { merchant, mist } decisions, mist as an integer string.' }]
 });
 
-const decisions = JSON.parse(response.content[0].text);
+// Model output is untrusted: validate the shape, resolve merchant names through
+// your own directory, and ask for amounts as integer MIST strings.
+const block = response.content[0];
+if (block.type !== 'text') throw new Error('expected text');
+const decisions: { merchant: string; mist: string }[] = JSON.parse(block.text);
 
 // Simulate first — show plan before executing
 const plan = sdk.simulate(pass, decisions.map(d => ({
-  merchant: d.merchant,
-  amount: BigInt(Math.floor(d.amount * 1e9)),
+  merchant: merchantDirectory[d.merchant] ?? d.merchant,
+  amount: BigInt(d.mist),
 })));
 
 console.log(`Plan: ${plan.summary.approvedCount} approved, ${plan.summary.blockedCount} blocked`);
@@ -886,10 +993,27 @@ switch (outcome.status) {
   case 'approved':   // outcome.digest is the Sui tx hash
   case 'escalated':  // outcome.reason explains why
   case 'blocked':    // outcome.reason explains why
-  case 'error':      // infrastructure failure — tx was NOT submitted
-                     // outcome.code for programmatic handling
+  case 'error':      // check outcome.code (and outcome.digest) before retrying
 }
 ```
+
+### Error codes
+
+`EDGE_ERROR_CODES` is exported.
+
+| Code | Meaning | Retry |
+|---|---|---|
+| `NOT_SUBMITTED` | Failed before signing or in pre-flight simulation | Yes |
+| `EXECUTION_FAILED` | Aborted on chain; `digest` and `abortCode` set | Yes; no budget consumed |
+| `UNKNOWN_STATUS` | Signer failed without clear evidence | Check the chain first |
+| `NETWORK_FAILURE`, `SIGNING_FAILURE`, `OBJECT_NOT_FOUND`, `UNKNOWN` | Classified from the error text; submission status unknown | Check the chain first |
+| `UNEXPECTED_EXECUTION` | Diagnostic call succeeded and consumed budget | No |
+
+`revoke()` throws if the signer reports failure. After revoking, `fetch()` the pass and confirm `active` is `false`. `create()` can throw after the transaction succeeded (for example, if the follow-up read fails), so check for the new pass before creating another.
+
+### Events
+
+Events fire for `approved`, `escalated` and `blocked`. Errors do not emit; handle the returned outcome. Listener errors, including rejected promises, are logged and do not change the outcome. To correlate, put your ID in `request.metadata`; it is delivered with the event and is not sent on chain.
 
 ### Common blocked reasons
 
@@ -898,6 +1022,7 @@ switch (outcome.status) {
 | `EdgePass is inactive` | Pass was revoked | `EPassInactive` (1) |
 | `EdgePass has expired` | `expiresAt` passed | `EPassExpired` (2) |
 | `Merchant "X" is not approved` | Not in allowlist | `EMerchantNotApproved` (3) |
+| `Amount must be a positive bigint that fits a u64` | Zero, negative, non-bigint or too large | — (local only) |
 | `Amount exceeds per-transaction limit of N MIST` | Amount > `maxPerTransaction` | `EExceedsMaxPerTransaction` (6) |
 | `Velocity cap of N actions per Nms window exceeded` | Rate limit hit | `EVelocityExceeded` (5) |
 | `Insufficient budget. Remaining: N MIST` | Remaining < amount | `EBudgetExceeded` (4) |
@@ -909,45 +1034,31 @@ switch (outcome.status) {
 ## Architecture
 
 ```
-Issuer creates EdgePass (once) — grants a mandate to an agent
-         │
-         ▼
-Agent calls sdk.execute() — many times, autonomously
-         │
-         ├─▶ PolicyEngine.validate()
-         │         Pure TypeScript · no network · <1ms
-         │         8 rules checked in order (see PolicyEngine.validate above)
-         │         blocked/escalated never touch Sui — unless onChainDenials
-         │         records the denial as an aborted tx (default: on)
-         │
-         ├─▶ ExecutionEngine.buildPTB()
-         │         Programmable Transaction Block
-         │         validate → execute → update spent/velocity → emit event
-         │         atomic — any failure reverts everything
-         │
-         └─▶ Walrus audit receipt
-                   immutable · decentralized · permanent
+Issuer ── create_pass ──▶ EdgePass (shared object)
+Agent  ── sdk.execute() ─▶ PolicyEngine (local preview: blocked / escalated stop here)
+                              └─▶ execute_transaction (Move re-checks, updates counters, emits event)
+Your application ──▶ settlement, audit storage, reconciliation (separate systems)
 ```
 
-### Why PTBs matter
+The Move call is atomic. Settlement and audit writes are not part of it.
 
-The policy check and spend update happen in one atomic block. If any step fails, everything reverts. No partial state. No race conditions.
-
-### Why the object model matters
-
-As of v2, the EdgePass is a **shared** object, not an owned one — rights are expressed through `issuer`/`agent` fields and sender assertions rather than object ownership. This is what lets a human issue a mandate while a *different* key (the agent) spends against it. Neither the agent nor the issuer can widen scope after minting — there's deliberately no `add_merchant`, only `remove_merchant` (issuer-only). No admin key, no contract upgrade can change that.
+The pass is **shared**, not owned, so an issuer and a different agent key can both reference it; rights come from sender checks. The module has `remove_merchant` and no `add_merchant`, and no function raises a limit. This holds for the published code: see the upgrade note below.
 
 ---
 
 ## Move Contract
 
-```
-Package:  0x2ad62ac22e74172cc2e33cbebd7471fb16403831b3bdd1143d51935cefd1bbde
-Network:  Sui Mainnet ✅
-Module:   navis::edge_pass_v2   (navis::edge_pass — v1, read-only going forward)
-```
+| Module | Network | Package |
+|---|---|---|
+| `navis::edge_pass_v2` | testnet | `0xe781abc2d83f5400a2863501a40e0ed9c68f5af63c62f050c564bacaf495361a` |
+| `navis::edge_pass` (v1) | mainnet | `0x2ad62ac22e74172cc2e33cbebd7471fb16403831b3bdd1143d51935cefd1bbde` |
+| `navis::edge_pass` (v1) | testnet | `0x9f4065009494aa5acd92a5c72a6c22ce80939b2bddae3b34345459bc98d2501d` |
 
-[View on Sui Explorer →](https://suiscan.xyz/mainnet/object/0x2ad62ac22e74172cc2e33cbebd7471fb16403831b3bdd1143d51935cefd1bbde)
+`fetch()` rejects objects whose type is not from the configured package.
+
+**Upgradeability.** The testnet v2 `UpgradeCap` has the `compatible` policy. Its holder can publish new module versions that operate on existing passes, including new functions that change limits.
+
+**Velocity is a fixed window**, not a sliding one. A new window starts at the first action after the previous one elapsed, so up to twice the cap can execute close together across a boundary.
 
 ### Contract functions
 
@@ -979,7 +1090,7 @@ v1's `navis::edge_pass::revoke_pass(pass: &mut EdgePass, ctx: &mut TxContext)` s
 
 ### On-chain enforcement
 
-Six assertions run inside the Move VM on every `execute_transaction`, in this order:
+Up to seven assertions run inside the Move VM on every `execute_transaction`, in this order:
 
 ```move
 assert!(pass.active, EPassInactive);
@@ -991,7 +1102,7 @@ assert!(pass.velocity_used + 1 <= pass.velocity_cap, EVelocityExceeded); // skip
 assert!(pass.spent + amount <= pass.budget, EBudgetExceeded);
 ```
 
-Plus `EInvalidConfig` checks in `create_pass` (budget/max/merchants/expiry/velocity sanity) and `ENotIssuer` in `revoke_pass`/`remove_merchant`. `escalateAbove`/`auto_threshold` is not in this list on purpose — escalation is a routing decision the SDK makes, not something the contract can refuse. A compromised agent cannot bypass any of the above. The chain is the trust boundary.
+Plus `EInvalidConfig` checks in `create_pass` (budget/max/merchants/expiry/velocity sanity) and `ENotIssuer` in `revoke_pass`/`remove_merchant`. `escalateAbove`/`auto_threshold` is not in this list on purpose — escalation is a routing decision the SDK makes, not something the contract can refuse. An agent cannot bypass these through the published module. The contract does not check that `merchant` received anything: it is an address compared against the allowlist.
 
 ---
 
@@ -1003,29 +1114,26 @@ Fast, zero network calls, under 1ms. Can be bypassed by a compromised agent runt
 
 ### Layer 2 — Sui Move Contract
 
-On-chain enforcement by the Sui VM. Cannot be bypassed.
-
-```
-sdk.validate()  →  TypeScript (instant preview, saves gas on rejections)
-sdk.execute()   →  TypeScript + Move contract (atomic, tamper-proof, final)
-```
+Enforced by the Sui VM for every caller, subject to the upgrade authority above.
 
 ### Production guidelines
 
-- Always execute via the Move contract — the TypeScript layer is a preview
-- `approvedMerchants` already requires Sui addresses, not display name strings — enforced by the type, not just convention
-- Keep ephemeral zkLogin keys in memory only — never persist to localStorage
-- Fetch EdgePass state from chain before critical operations
-- If you rely on `blocked` outcomes being provable to a third party, enable `onChainDenials` (the default) and check `outcome.digest`/`outcome.abortCode`
+- Use separate issuer and agent keys
+- Set `maxPerTransaction` to what the agent may spend without review
+- Fetch fresh state before decisions that matter
+- Bind each approval to one payment intent and deduplicate at the provider
+- Keep ephemeral zkLogin keys out of persistent browser storage
+- Use a dedicated RPC provider; the default public fullnodes are rate limited
+- Treat the contracts and SDK as unaudited
 
 ### Shipped in EdgePassV2
 
 The previous version of this doc listed these as future work — they're implemented now:
 
-- ✅ Rolling velocity windows — `velocityCap` / `velocityWindowMs`, enforced on chain (`EVelocityExceeded`)
+- ✅ Velocity windows — `velocityCap` / `velocityWindowMs`, enforced on chain (`EVelocityExceeded`)
 - ✅ Merchant address verification — `approvedMerchants` is `address[]`, not `String[]`
 - ✅ Rate limiting to prevent rapid budget drain — same velocity mechanism above
-- ✅ Issuer/agent separation — a compromised agent key can spend but not revoke or reconfigure; a leaked issuer key can revoke but not spend
+- ✅ Issuer/agent separation — when the two addresses differ, a compromised agent key can spend within limits but not revoke; a leaked issuer key can revoke or narrow, not spend this pass
 - ⬜ On-chain policy signatures — still not implemented
 
 ---
@@ -1033,24 +1141,23 @@ The previous version of this doc listed these as future work — they're impleme
 ## Testing
 
 ```bash
-cd packages/sdk && pnpm test
+pnpm test           # offline policy and regression tests, mocked signers
+pnpm test:package   # build, then import through ESM and CommonJS
 ```
 
-```
-📋 PolicyEngine.validate()          11 tests ✓
-📋 PolicyEngine helpers              7 tests ✓
-📋 EdgePass.fromTemplate()           7 tests ✓
-📋 EdgePass.create() validation      2 tests ✓
-📋 Constants                         5 tests ✓
-📋 Events system                     7 tests ✓
+Move tests: `cd contracts/navis && sui move test`. `src/e2e.testnet.ts` submits real testnet transactions and runs only by hand.
 
-39 passed · 0 failed ✅
-```
+### Testnet run recorded for 2.0.0
+
+One approval and three on-chain denials against the v2 testnet package. Public fullnodes may no longer serve transactions this old.
+
+| Outcome | Digest |
+|---|---|
+| approved | [`HF7H6Zk…`](https://suiscan.xyz/testnet/tx/HF7H6ZkSRNmtkXwmDpfcw6ceFcL578JrbuXsbdPzvxJm) |
+| `EMerchantNotApproved` | [`EizwuS2…`](https://suiscan.xyz/testnet/tx/EizwuS2NxxTXXhtW5F9c78Tw3N8hJFLT9NEVQf466PRr) |
+| `EExceedsMaxPerTransaction` | [`3wVfRdQ…`](https://suiscan.xyz/testnet/tx/3wVfRdQbKFEqbeQmaPXpF5wkGG9K1CqkMJbE6762XFYp) |
+| `EBudgetExceeded` | [`ER9Kwrj…`](https://suiscan.xyz/testnet/tx/ER9Kwrj5WPh2CKyPXpyvG2b7DLD9PKvfNLpXDX3Mq5TH) |
 
 ---
 
-*The best infrastructure is invisible.*
-
-Built for Sui Overflow 2026 · MIT License
-
-[npm](https://npmjs.com/package/@edge-protocol/sdk) · [GitHub](https://github.com/fluturecode/edge) · [Live Demo](https://edge-web-cyan.vercel.app)
+MIT License · [npm](https://npmjs.com/package/@edge-protocol/sdk) · [GitHub](https://github.com/fluturecode/edge) · [Web demo](https://edge-web-cyan.vercel.app)

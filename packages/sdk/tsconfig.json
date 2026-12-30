@@ -20,6 +20,8 @@
     "node_modules",
     "dist",
     "src/test.ts",
-    "src/e2e.testnet.ts"
+    "src/regression.test.ts",
+    "src/e2e.testnet.ts",
+    "src/smoke.testnet.ts"
   ]
 }

@@ -138,17 +138,17 @@ export type DenialReason = keyof typeof ABORT_CODES;
  *
  * approved  — transaction executed on-chain successfully
  * escalated — transaction exceeds threshold, needs human approval
- * blocked   — transaction rejected by policy. Denials may be recorded on
- *             chain (see EdgeSDKConfig.onChainDenials), in which case
- *             `digest` and `abortCode` make the refusal independently
- *             verifiable.
- * error     — network or signing failure — transaction was NOT submitted to chain
+ * blocked   — transaction rejected by policy. In diagnostic mode (see
+ *             EdgeSDKConfig.onChainDenials) a denial that aborted on chain
+ *             also carries `digest` and `abortCode`.
+ * error     — the authorization did not succeed or its result is unknown.
+ *             Check `code` and `digest` before retrying.
  */
 export type TransactionOutcome =
   | { status: 'approved';  digest: string; objectId?: string; auto: true  }
   | { status: 'escalated'; reason: string;                    auto: false }
   | { status: 'blocked';   reason: string; digest?: string; abortCode?: number; auto: false }
-  | { status: 'error';     reason: string; code?: string;     auto: false };
+  | { status: 'error';     reason: string; code?: string; digest?: string; abortCode?: number; auto: false };
 
 export interface PolicyValidation {
   allowed:            boolean;
@@ -218,12 +218,14 @@ export type Network = 'mainnet' | 'testnet' | 'devnet';
 
 export interface EdgeSDKConfig {
   network:          Network;
-  enokiApiKey:      string;
+  /** Not read by the SDK. Kept for signers and apps that pass it through. */
+  enokiApiKey?:     string;
   googleClientId?:  string;
   /**
-   * Whether denials (blocked transactions) are recorded on chain via an
-   * aborted transaction, making the refusal independently verifiable.
-   * Defaults to true.
+   * Diagnostic mode: also submit locally blocked calls, so the Move abort is
+   * recorded on chain. This signs and submits a real transaction, which can
+   * succeed and consume budget if chain state differs from the local check.
+   * Defaults to false. Invalid amounts are never submitted.
    */
   onChainDenials?:  boolean;
 }

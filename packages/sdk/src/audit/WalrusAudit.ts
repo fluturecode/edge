@@ -106,15 +106,14 @@ export class WalrusAudit {
       signer,
     });
 
-    const r = result as any;
-    const blobId: string = r.newlyCreated
-      ? r.newlyCreated.blobObject.blobId
-      : r.alreadyCertified.blobId;
+    // The SDK client returns { blobId, blobObject }. (The newlyCreated /
+    // alreadyCertified shape belongs to the HTTP publisher API.)
+    const { blobId } = result;
 
     return {
       blobId,
       explorerUrl: this.explorerUrl(blobId),
-      isNew:       Boolean(r.newlyCreated),
+      isNew:       true,
     };
   }
 

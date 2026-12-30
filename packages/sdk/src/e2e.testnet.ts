@@ -185,7 +185,7 @@ async function main() {
     return { digest: txData.digest, objectId: created?.objectId ?? null };
   };
 
-  const sdk = new EdgePass({ network: NETWORK, enokiApiKey: 'unused-direct-signing' });
+  const sdk = new EdgePass({ network: NETWORK, enokiApiKey: 'unused-direct-signing', onChainDenials: true });
 
   // ── Step 1: create ────────────────────────────────────────────────────────
 

@@ -50,25 +50,25 @@ export interface IdentityBoundEdgePass extends EdgePassObjectV2 {
 // ── JWT verification ───────────────────────────────────────────────────────────
 
 /**
- * Parse and verify a Dynamic JWT.
+ * Parse a Dynamic JWT and verify it with your `verifyFn`.
  *
- * For production, pass a verifyFn that validates the JWT signature
- * against Dynamic's JWKS endpoint. For development, basic parsing is used.
+ * The SDK does not check the signature itself. `verifyFn` is required and must
+ * validate the raw token against your Dynamic environment's JWKS, including
+ * issuer and audience. One that returns true without doing so accepts forgeries.
  *
  * @example
- * // Production — verify with Dynamic's public keys
- * const identity = await parseDynamicJWT(token, async (payload) => {
- *   const jwks = await fetchDynamicJWKS(payload.environment_id);
- *   return verifyJWTSignature(token, jwks);
- * });
- *
- * // Development — parse without signature verification
- * const identity = await parseDynamicJWT(token);
+ * const identity = await parseDynamicJWT(token, async (_payload, rawToken) =>
+ *   verifyAgainstJWKS(rawToken)
+ * );
  */
 export async function parseDynamicJWT(
-  token:     string,
-  verifyFn?: (payload: DynamicJWTPayload) => Promise<boolean>
+  token:    string,
+  verifyFn: (payload: DynamicJWTPayload, token: string) => Promise<boolean>
 ): Promise<DynamicIdentity> {
+  if (typeof verifyFn !== 'function') {
+    throw new Error('DynamicIdentity: verifyFn is required to check the token signature');
+  }
+
   // Decode JWT payload (base64url)
   const parts = token.split('.');
   if (parts.length !== 3) {
@@ -85,7 +85,10 @@ export async function parseDynamicJWT(
 
   // Expiry check
   const now = Math.floor(Date.now() / 1000);
-  if (payload.exp && payload.exp < now) {
+  if (typeof payload.exp !== 'number') {
+    throw new Error('DynamicIdentity: JWT has no numeric "exp" claim');
+  }
+  if (payload.exp < now) {
     throw new Error(
       `DynamicIdentity: JWT expired at ${new Date(payload.exp * 1000).toISOString()}. ` +
       `Request a fresh token from Dynamic.`
@@ -100,12 +103,9 @@ export async function parseDynamicJWT(
     );
   }
 
-  // Optional signature verification
-  if (verifyFn) {
-    const valid = await verifyFn(payload);
-    if (!valid) {
-      throw new Error('DynamicIdentity: JWT signature verification failed');
-    }
+  // Signature verification, delegated to the caller
+  if (!(await verifyFn(payload, token))) {
+    throw new Error('DynamicIdentity: JWT signature verification failed');
   }
 
   // Extract primary wallet
@@ -144,7 +144,7 @@ export class DynamicIdentityEngine {
    * the context of that Dynamic session.
    *
    * @example
-   * const identity = await parseDynamicJWT(userToken);
+   * const identity = await parseDynamicJWT(userToken, verifyAgainstJWKS);
    * const boundPass = DynamicIdentityEngine.bind(edgePass, identity);
    *
    * // Later — verify before executing

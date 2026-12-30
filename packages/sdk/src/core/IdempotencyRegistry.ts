@@ -16,6 +16,7 @@ export interface PendingIntent {
   retryCount:      number;
   lastError?:      string;
   settlementResult?: unknown;    // Fireblocks response on success
+  edgePassId?:     string;
 }
 
 export class IdempotencyRegistry {
@@ -129,5 +130,5 @@ export class IdempotencyRegistry {
   }
 }
 
-/** Singleton registry — shared across all withFireblocks() calls in a process */
+/** Singleton registry — shared across all createWithFireblocks() calls in a process */
 export const globalRegistry = new IdempotencyRegistry();

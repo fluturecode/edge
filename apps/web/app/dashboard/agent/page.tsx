@@ -457,7 +457,7 @@ Required: 3-4 auto-approved under $${AUTO_THRESHOLD}. One attempt at ${config.me
           // of silently doing nothing, which is what happened here before
           // this fix — a human clicking Approve deserves to know it didn't
           // actually go through.
-          addMessage({ type: 'system', text: `Approval flows aren't implemented yet — nothing was submitted for ${step.merchant}. Escalation is notify-only in this SDK version; a resolve-after-approval path is planned for 2.1.` });
+          addMessage({ type: 'system', text: `Approval flows aren't implemented yet — nothing was submitted for ${step.merchant}. Escalation is notify-only: this SDK cannot resume a payment after approval.` });
         } else if (outcome.status === 'error') {
           addMessage({ type: 'system', text: 'Transaction failed — continuing' });
         }

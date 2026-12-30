@@ -4,6 +4,49 @@ All notable changes to `@edge-protocol/sdk` are documented here.
 
 ---
 
+## [3.0.0] — 2026-12-30
+
+### Breaking
+
+- Removed the static `EdgePass.withFireblocks()`. Use `createWithFireblocks`.
+- `parseDynamicJWT` requires `verifyFn` and throws without it.
+- `createWithFireblocks` requires `resolveSettlement(merchant, amount)`, returning `{ destinationAddress, amountUSD }` or `undefined`. It throws at construction without one.
+- Requests to it must not include `destinationAddress` or `amountUSD`; either returns `error` / `UNTRUSTED_SETTLEMENT_FIELDS`. Only `merchant`, `amount`, `merchantLabel` and `metadata` are read.
+- Compliance screening runs before authorization, on every attempt. A refused new payment debits nothing and records no intent. It now takes precedence over a policy `escalated` or `blocked`.
+
+### Changed behaviour (read before upgrading)
+
+- `onChainDenials` now defaults to **`false`**. Blocked requests are no longer submitted, so `blocked` outcomes have no `digest`/`abortCode` unless you set it to `true`.
+- A diagnostic submission that succeeds is now `error` / `UNEXPECTED_EXECUTION` (it consumed budget). It was reported as `blocked`.
+- Zero, negative, non-`bigint` and over-`u64` amounts are blocked. `create()` rejects non-`bigint` money fields and non-integer counts and durations.
+- `approved` now requires the signer to return a digest and no failed result. `revoke()` throws on a failed result.
+- `fetch()` rejects objects that are not from the configured package.
+- `createWithFireblocks`: retries reuse the authorization; a key reused for a different payment, a concurrent duplicate, or an unknown authorization result returns `error` instead of executing.
+- `ComplianceEngine`: the blocklist wins over the allowlist, hex addresses match case-insensitively, and a failed provider forces review.
+- `parseDynamicJWT` rejects tokens without a numeric `exp`.
+
+### Fixed
+
+- ESM `import` failed with `ERR_PACKAGE_PATH_NOT_EXPORTED`.
+- Simulation approved past the velocity cap once a window had elapsed.
+- Short or mixed-case forms of an approved address were blocked.
+- Error messages claimed a transaction was not submitted when that was unknown.
+- A rejected async event listener caused an unhandled rejection.
+- `WalrusAudit.write()` threw while reading the result of a successful upload.
+- A comment claimed the Fireblocks compliance adapter used Fireblocks' internal screening APIs. It only calls your function.
+- React hooks did not refetch when `network` changed.
+- The published package contained stale test and e2e files.
+
+### Added
+
+- `EDGE_ERROR_CODES` / `EdgeErrorCode` exports, with `NOT_SUBMITTED`, `EXECUTION_FAILED`, `UNKNOWN_STATUS` and `UNEXPECTED_EXECUTION`.
+- Optional `digest` and `abortCode` on `error` outcomes.
+- `PolicyEngine.isValidAmount()`; `verifyFn` receives the raw token; `PendingIntent.edgePassId`.
+- `enokiApiKey` is optional. `engines.node` is `>=22.12.0`.
+- `SettlementTerms` and `SettlementRequest` types; error codes `NO_SETTLEMENT_TERMS` and `SETTLEMENT_TERMS_CHANGED`.
+
+---
+
 ## [2.0.0] — 2026-08-19
 
 ### Breaking
@@ -55,7 +98,7 @@ Enterprise hardening release. No breaking changes to the public `EdgePass`/`Poli
 - **`@mysten/walrus` v1.2.3** — unlocks real, decentralized on-chain audit storage.
 - **`WalrusAudit`** — immutable, content-addressed audit logs written directly to Walrus mainnet, with a Walrus blob ID per write.
 - **`IdempotencyRegistry` + `createWithFireblocks()`** — hardened replacement for `withFireblocks()`. Two-phase commit: if Fireblocks settlement times out after Sui approves, retry with the same `idempotencyKey` with no double-spend and no lost transactions.
-- **`ComplianceEngine`** — the 6th governance dimension. AML / sanctions / risk screening between Edge approval and settlement, with pluggable providers (Fireblocks native, Chainalysis, or custom).
+- **`ComplianceEngine`** — the 6th governance dimension. AML / sanctions / risk screening between Edge approval and settlement, with adapters for screening functions you supply (Fireblocks, Chainalysis, or custom).
 - **`DynamicIdentityBinding`** — binds an EdgePass to a Dynamic enterprise identity via JWT verification, so an intercepted pass can't be used outside its authorized session.
 - **`withFireblocks()` HOF** — wraps any async settlement call with EdgePass policy enforcement, plus a Fireblocks settlement card in the demo app. (Superseded within this same release by `createWithFireblocks()` above — kept for non-idempotent call sites.)
 - **`x402` template** — `EDGE_TEMPLATES.x402`, alongside integration docs for pairing Edge (policy layer) with x402 (payment rail).

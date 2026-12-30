@@ -7,8 +7,8 @@ import { MIST_PER_SUI, EDGE_TEMPLATES } from './utils/constants';
 //
 // `test()` awaits `fn()` — async tests (anything using `sdk.execute()`,
 // `sdk.create()`, or events) must actually resolve/reject before being
-// counted. `main()` awaits every `test()` call in order, so both summary
-// blocks below only ever report on tests that have actually finished.
+// counted. `main()` awaits every `test()` call in order, so the summary
+// below only reports on tests that have actually finished.
 
 let passed = 0;
 let failed = 0;
@@ -330,17 +330,6 @@ await test('all templates have maxPerTransaction <= budget', () => {
     );
   }
 });
-
-// ── Summary ───────────────────────────────────────────────────────────────────
-
-console.log(`\n${'─'.repeat(40)}`);
-console.log(`  ${passed} passed · ${failed} failed`);
-if (failed > 0) {
-  console.error(`\n  ✗ ${failed} test(s) failed`);
-  (process as any).exit(1);
-} else {
-  console.log(`\n  ✅ All ${passed} tests passing`);
-}
 
 // ── Events system ─────────────────────────────────────────────────────────────
 

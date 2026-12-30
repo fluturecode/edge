@@ -1,4 +1,6 @@
 # Edge — Complete Project Handoff v4
+
+> **Note:** After 2.0.0, `onChainDenials` defaults to `false`. Statements below that say it defaults to `true`, or that the demo records denials on chain, describe 2.0.0. See `docs/AUDIT.md`.
 *Last updated: August 19, 2026 — EdgePassV2 migration*
 *Hours invested: ~60 hours total (pre-v4 update)*
 

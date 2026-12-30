@@ -1,7 +1,8 @@
 // ── Core ───────────────────────────────────────────────────────────────────────
 export { EdgePass } from './core/EdgePass';
 export { PolicyEngine } from './core/PolicyEngine';
-export { ExecutionEngine } from './core/ExecutionEngine';
+export { ExecutionEngine, EDGE_ERROR_CODES } from './core/ExecutionEngine';
+export type { EdgeErrorCode } from './core/ExecutionEngine';
 
 // ── v1.0.0 — Enterprise hardening ─────────────────────────────────────────────
 
@@ -11,7 +12,7 @@ export type { IntentPhase, PendingIntent } from './core/IdempotencyRegistry';
 
 // Hardened withFireblocks HOF
 export { createWithFireblocks } from './core/withFireblocks';
-export type { WithFireblocksOptions, WithFireblocksResult } from './core/withFireblocks';
+export type { WithFireblocksOptions, WithFireblocksResult, SettlementTerms, SettlementRequest } from './core/withFireblocks';
 
 // Compliance engine — 6th EdgePass dimension
 export {

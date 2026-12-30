@@ -1,3 +1,4 @@
+import { isValidSuiAddress, normalizeSuiAddress } from '@mysten/sui/utils';
 import {
   EdgePassObject,
   EdgePassObjectV2,
@@ -14,22 +15,50 @@ import {
 // touch fields common to both versions (budget, spent, active, expiry) still
 // accept EdgePassObject so callers can use them on either version.
 
+const U64_MAX = BigInt('18446744073709551615');
+
+// The chain returns addresses 0x-padded and lowercase. Comparing raw strings
+// would block a short or mixed-case form that Move treats as the same address.
+function canonical(address: string): string {
+  if (typeof address !== 'string' || !address.startsWith('0x')) return address;
+  const normalized = normalizeSuiAddress(address);
+  return isValidSuiAddress(normalized) ? normalized : address;
+}
+
 export class PolicyEngine {
 
   static validate(
     pass: EdgePassObjectV2,
     request: TransactionRequest
   ): PolicyValidation {
+    return PolicyEngine.validateAt(pass, request, Date.now());
+  }
+
+  /** True for a positive bigint that fits a Move u64. */
+  static isValidAmount(amount: unknown): amount is bigint {
+    return typeof amount === 'bigint' && amount > BigInt(0) && amount <= U64_MAX;
+  }
+
+  private static validateAt(
+    pass: EdgePassObjectV2,
+    request: TransactionRequest,
+    now: number
+  ): PolicyValidation {
+
+    if (!PolicyEngine.isValidAmount(request.amount)) {
+      return { allowed: false, requiresEscalation: false, reason: 'Amount must be a positive bigint that fits a u64' };
+    }
 
     if (!pass.active) {
       return { allowed: false, requiresEscalation: false, reason: 'EdgePass is inactive' };
     }
 
-    if (Date.now() > pass.expiresAt) {
+    if (now > pass.expiresAt) {
       return { allowed: false, requiresEscalation: false, reason: 'EdgePass has expired' };
     }
 
-    if (!pass.approvedMerchants.includes(request.merchant)) {
+    const merchant = canonical(request.merchant);
+    if (!pass.approvedMerchants.some(approved => canonical(approved) === merchant)) {
       return { allowed: false, requiresEscalation: false, reason: `Merchant "${request.merchant}" is not approved` };
     }
 
@@ -37,7 +66,7 @@ export class PolicyEngine {
       return { allowed: false, requiresEscalation: false, reason: `Amount exceeds per-transaction limit of ${pass.maxPerTransaction} MIST` };
     }
 
-    const velocity = PolicyEngine.velocityStatus(pass);
+    const velocity = PolicyEngine.velocityStatus(pass, now);
     if (velocity.isExhausted) {
       return { allowed: false, requiresEscalation: false, reason: `Velocity cap of ${velocity.cap} actions per ${velocity.windowMs}ms window exceeded` };
     }
@@ -60,16 +89,22 @@ export class PolicyEngine {
   ): SimulationResult {
     const decisions: SimulatedDecision[] = [];
     let projectedSpent = pass.spent;
-    let projectedVelocityUsed: number = pass.velocityUsed;
+    // A batch is modelled as consecutive actions at one instant. An elapsed
+    // window is rolled once here, so later actions in the batch count against it.
+    const now = Date.now();
+    const rolled = pass.velocityCap > 0 && now >= pass.windowStartMs + pass.windowMs;
+    const windowStartMs = rolled ? now : pass.windowStartMs;
+    let projectedVelocityUsed: number = rolled ? 0 : pass.velocityUsed;
 
     for (const request of requests) {
       const projectedPass: EdgePassObjectV2 = {
         ...pass,
+        windowStartMs,
         spent:        projectedSpent,
         velocityUsed: projectedVelocityUsed,
       };
 
-      const validation = PolicyEngine.validate(projectedPass, request);
+      const validation = PolicyEngine.validateAt(projectedPass, request, now);
 
       let outcome: 'approved' | 'escalated' | 'blocked';
       let nextSpent = projectedSpent;
@@ -156,9 +191,8 @@ export class PolicyEngine {
    * happen if checked "now" — mirrors the roll-forward-before-testing-rate
    * logic in execute_transaction.
    */
-  static velocityStatus(pass: EdgePassObjectV2): VelocityStatus {
+  static velocityStatus(pass: EdgePassObjectV2, now = Date.now()): VelocityStatus {
     const isUnlimited = pass.velocityCap === 0;
-    const now = Date.now();
     const windowElapsed = now >= pass.windowStartMs + pass.windowMs;
 
     const used = isUnlimited ? 0 : (windowElapsed ? 0 : pass.velocityUsed);
