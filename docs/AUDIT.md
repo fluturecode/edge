@@ -6,13 +6,14 @@ Baseline: `main` at `2735664`, `@edge-protocol/sdk` 2.0.0. Fixes are on `feat/ed
 
 The Move module does what its core claims say: its limits are applied on chain and its 11 tests pass. The problems are in the TypeScript layer and the documentation. The most serious:
 
-1. `createWithFireblocks` consumed budget again on every settlement retry, and returned one payment's success for a different payment sharing its key.
-2. With the default `onChainDenials: true`, a submission that succeeded was reported as `blocked`, although budget was consumed.
-3. ESM `import` of the published package fails.
-4. `WalrusAudit.write()` throws after a successful upload.
-5. The documentation claimed upgrade-proof limits, automatic audit records and a working approval flow. None of these are true.
+1. `createWithFireblocks` paid whatever `destinationAddress` and `amountUSD` the request carried: neither was bound to the authorized merchant and amount.
+2. `createWithFireblocks` consumed budget again on every settlement retry, and returned one payment's success for a different payment sharing its key.
+3. With the default `onChainDenials: true`, a submission that succeeded was reported as `blocked`, although budget was consumed.
+4. ESM `import` of the published package fails.
+5. `WalrusAudit.write()` throws after a successful upload.
+6. The documentation claimed upgrade-proof limits, automatic audit records and a working approval flow. None of these are true.
 
-The supplied patch is sound on validation, simulation, denial defaults and exports. It does not touch items 1, 4 or most of 5.
+The supplied patch is sound on validation, simulation, denial defaults and exports. It does not touch items 1, 2, 5 or most of 6.
 
 ## Baseline
 
@@ -33,6 +34,12 @@ Severity reflects possible loss or a false security assumption. "Reproduced" mea
 
 | Finding | Evidence | Severity | Recommendation | Status |
 |---|---|---|---|---|
+| `merchant` and `destinationAddress` not bound: an approved merchant could be paired with any destination | `withFireblocks.ts` passed the request's field to `settle`. Reproduced | Critical | Application-supplied lookup | Fixed in `createWithFireblocks` |
+| `amountUSD` not bound: the request set the settlement value independently of the authorized amount | Same. Reproduced | Critical | Same lookup | Fixed in `createWithFireblocks` |
+| Deprecated `EdgePass.withFireblocks` has both fields unbound, and no screening or idempotency | `EdgePass.ts` | Critical for callers of it | Remove in 3.0.0 | **Open** (deprecated only) |
+| Compliance ran after authorization had already debited the budget | `withFireblocks.ts`. Reproduced | High | Screen first | Fixed |
+| Source and published typings claimed use of Fireblocks' internal screening APIs; the adapter only calls the supplied function | `ComplianceEngine.ts`. Reproduced | High (false assurance) | Remove the claim | Fixed |
+| A returned digest counts as `approved` without reading effects | `ExecutionEngine.execute` | High | Confirm effects on chain | **Open**; a throw or a recognisably failed result is rejected |
 | Settlement retry re-authorizes | `withFireblocks.ts` called `sdk.execute` on each call. Reproduced | Critical | Reuse the authorization | Fixed |
 | Reused key returns another payment's success | `isSettled` short-circuit ignored the request. Reproduced | Critical | Bind key to payment | Fixed |
 | Concurrent same-key calls authorize twice | No lock before `execute`. Reproduced | High | In-flight guard | Fixed (one process) |
@@ -59,6 +66,7 @@ Severity reflects possible loss or a false security assumption. "Reproduced" mea
 |---|---|---|
 | "No contract upgrade can change that" | Testnet v2 `UpgradeCap` is `compatible`, held by `0x1369…5634` (not the deployer address in `HANDOFF.md`) | Corrected |
 | Quickstarts on `mainnet` | v2 is not deployed there | Corrected |
+| Fireblocks provider uses internal screening APIs | It calls only your `screeningFn` | Removed |
 | Demo approval then executes | `execute` returns `escalated` again | Removed |
 | Every outcome is written to Walrus | Nothing writes automatically; blobs expire | Corrected |
 | Retry "won't double-count" budget | It did | Corrected and fixed |
@@ -117,21 +125,32 @@ The SDK imports no Fireblocks, Chainalysis or Dynamic libraries, so the coupling
 
 ## Compatibility
 
-No export was removed, no signature narrowed for callers, no status added, and no contract or package ID changed. Behaviour does change; the list is in the [changelog](../packages/sdk/CHANGELOG.md). The ones most likely to affect a user:
+`createWithFireblocks` breaks: it requires `resolveSettlement`, and requests must drop `destinationAddress` and `amountUSD`. No export was removed, no status added, and no contract or package ID changed. Other behaviour changes too; the list is in the [changelog](../packages/sdk/CHANGELOG.md). The ones most likely to affect a user:
 
+- Every `createWithFireblocks` caller must change code.
 - Code reading `digest`/`abortCode` from `blocked` must now set `onChainDenials: true`.
 - JavaScript callers passing `number` amounts are now blocked.
 - Settlement flows that retried after an unknown authorization must now reconcile and `clear` the key.
 - `PendingIntent` gained an optional field; `TransactionOutcome`'s `error` variant gained two.
 - `enokiApiKey` became optional, which affects only code that reads it from the config type.
 
-## Recommended version: 2.1.0
+## Recommended version: 3.0.0
 
-New exports and optional fields rule out a patch release. The changed default is the argument for 3.0.0: strict semver treats it as breaking, and `^2.0.0` users will receive it automatically. 2.1.0 is recommended because the old default can spend budget while reporting a denial, the outcome types are unchanged, and one option restores it. Choose 3.0.0 if anyone depends on denial digests. The version in `package.json` is unchanged.
+`createWithFireblocks` has a new required option and refuses fields it used to require, so callers must change code. That is a major release under semantic versioning. `^2.0.0` users will not receive these fixes until they upgrade, so say so in the release notes and consider deprecating 2.0.0 on npm. The version in `package.json` is unchanged.
 
 2.0.0 docs promised approval resolution "in 2.1". This release does not include it.
 
 ## Remaining technical risks
+
+What `createWithFireblocks` does not protect against on chain:
+
+- **Destination and settlement value are not on chain.** The contract checks the merchant address and a `u64` amount. Nothing on chain relates them to `destinationAddress` or `amountUSD`.
+- **The agent key can bypass the wrapper.** Whoever holds it can call `execute_transaction` directly: any amount up to `maxPerTransaction`, to any approved merchant, within budget and velocity, with no lookup, screening, idempotency or escalation.
+- **Screening is not enforced or recorded on chain.**
+- **A shared process is not a boundary.** An agent that can write the lookup's data, hold the provider credentials or run code in the application process can redirect a payment or call the provider itself.
+- **No coins move.** Edge records an authorization; settlement happens elsewhere and can differ from it.
+
+Other risks:
 
 - No external audit of the Move or TypeScript code.
 - Upgrade authority over the testnet package is a single address.

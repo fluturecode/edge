@@ -136,31 +136,45 @@ A first-class approval object needs a contract change; see the [roadmap](../../d
 
 ### `createWithFireblocks(pass, signer, sdk, options)`
 
-Authorizes on Sui, optionally screens, then calls your `settle` callback. Despite the name it bundles no provider SDK.
+Looks up where the payment goes, optionally screens it, authorizes on Sui, then calls your `settle` callback. Despite the name it bundles no provider SDK.
 
 ```typescript
 const pay = createWithFireblocks(pass, signer, sdk, {
   idempotencyKey: `invoice_${invoiceId}`,   // one key per payment
-  settle: async ({ edgeDigest, intent }) =>
-    provider.pay({ externalId: intent.idempotencyKey, note: edgeDigest }),
+  // Required. Read from data the agent cannot write; undefined refuses the payment.
+  resolveSettlement: async (merchant, amount) => payees.find(merchant, amount),
+  // => { destinationAddress, amountUSD } | undefined
+  settle: async ({ destinationAddress, amountUSD, intent, edgeDigest }) =>
+    provider.pay({ to: destinationAddress, value: amountUSD, externalId: intent.idempotencyKey, note: edgeDigest }),
 });
-const result = await pay({ merchant, amount, amountUSD: '12.00', destinationAddress });
+const result = await pay({ merchant, amount });   // the agent supplies nothing else
 ```
 
-`amountUSD` and `destinationAddress` are passed through unverified: the contract never sees them. Check the destination belongs to the merchant yourself.
+`settle` receives `destinationAddress` and `amountUSD` only from `resolveSettlement`. The SDK does not check that your table is correct.
 
 | Situation | Behaviour |
 |---|---|
+| Request carries `destinationAddress` or `amountUSD` | `error` / `UNTRUSTED_SETTLEMENT_FIELDS`; nothing is signed |
+| Lookup returns nothing, an incomplete entry, or throws | `error` / `NO_SETTLEMENT_TERMS`; nothing is signed |
+| Lookup answer changed for a recorded key | `error` / `SETTLEMENT_TERMS_CHANGED`; not resumed |
 | Retry after `settle` threw | Reuses the authorization; budget is not consumed again. `settle` runs again, so **the provider must deduplicate**: a timeout does not mean the payment failed |
 | Same key, different payment or pass | `error` / `IDEMPOTENCY_KEY_REUSE` |
 | Same key while in progress (same process) | `error` / `INTENT_IN_FLIGHT` |
 | Authorization result unknown | Key is held; later calls return `RECONCILIATION_REQUIRED` until you check the chain and call `registry.clear(key)` |
 | Pass snapshot inactive or expired on retry | `blocked`; pass a freshly fetched pass, since a stale snapshot hides revocation |
-| Compliance block or review | Budget is **already consumed**; reconcile it in your ledger |
+| Compliance block or review | Screened before authorization, so nothing is signed or debited. A retry is screened again; if refused then, the earlier debit stays |
 
 What it cannot do: there is no distributed atomicity between Sui and a provider, the registry is in memory (lost on restart, not shared between workers), and it does not track late provider events. The default registry is shared process-wide, so keys must be unique across passes.
 
-The static `EdgePass.withFireblocks()` has no idempotency and is deprecated.
+#### What this does not protect against on chain
+
+- **Destination and settlement value are not on chain.** The contract checks the merchant address and a `u64` amount. Nothing on chain relates them to `destinationAddress` or `amountUSD`.
+- **The agent key can bypass the wrapper.** Whoever holds it can call `execute_transaction` directly: any amount up to `maxPerTransaction`, to any approved merchant, within budget and velocity, with no lookup, screening, idempotency or escalation.
+- **Screening is not enforced or recorded on chain.**
+- **A shared process is not a boundary.** An agent that can write the lookup's data, hold the provider credentials or run code in the application process can redirect a payment or call the provider itself.
+- **No coins move.** Edge records an authorization; settlement happens elsewhere and can differ from it.
+
+The static `EdgePass.withFireblocks()` is deprecated: it still takes `destinationAddress` and `amountUSD` from the request, screens nothing and has no idempotency.
 
 ### `ComplianceEngine`
 

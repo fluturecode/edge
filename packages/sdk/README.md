@@ -148,7 +148,7 @@ async function run(issuer: Signer, agent: Signer, merchant: string) {
 
 | Helper | What it does | What you supply |
 |---|---|---|
-| `createWithFireblocks` | Authorizes once per idempotency key, then calls `settle` | The provider call, a durable store, provider-side deduplication |
+| `createWithFireblocks` | Takes destination and value from your lookup, screens, authorizes once per idempotency key, then calls `settle` | The lookup, the provider call, a durable store, provider-side deduplication |
 | `ComplianceEngine` | Combines risk signals into allow, review or block | The screening provider. With none configured, everything passes |
 | `parseDynamicJWT` | Reads Dynamic identity claims | `verifyFn` for signature checks. **Without it, tokens are not authenticated** |
 | `WalrusAudit` | Writes and reads audit bundles | A funded signer. Nothing is written automatically; storage expires |

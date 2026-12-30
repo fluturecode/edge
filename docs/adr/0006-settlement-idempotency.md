@@ -8,7 +8,7 @@ Status: Proposed (2026-12-30)
 
 ## Decision
 
-Compare merchant, amount, `amountUSD`, destination and pass ID against the recorded intent. Reuse the recorded authorization on retry, after checking the supplied pass is active and unexpired. Refuse a second in-process call for a key in flight. After an unknown result, refuse until `registry.clear(key)`.
+Compare merchant, amount and pass ID against the recorded intent, and the looked-up destination and `amountUSD` (ADR 0016). Reuse the recorded authorization on retry, after checking the supplied pass is active and unexpired. Refuse a second in-process call for a key in flight. After an unknown result, refuse until `registry.clear(key)`.
 
 ## Alternatives
 

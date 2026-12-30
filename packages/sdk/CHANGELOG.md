@@ -4,7 +4,13 @@ All notable changes to `@edge-protocol/sdk` are documented here.
 
 ---
 
-## [Unreleased] — proposed 2.1.0
+## [Unreleased] — proposed 3.0.0
+
+### Breaking
+
+- `createWithFireblocks` requires `resolveSettlement(merchant, amount)`, returning `{ destinationAddress, amountUSD }` or `undefined`. It throws at construction without one.
+- Requests to it must not include `destinationAddress` or `amountUSD`; either returns `error` / `UNTRUSTED_SETTLEMENT_FIELDS`. Only `merchant`, `amount`, `merchantLabel` and `metadata` are read.
+- Compliance screening runs before authorization, on every attempt. A refused new payment debits nothing and records no intent. It now takes precedence over a policy `escalated` or `blocked`.
 
 ### Changed behaviour (read before upgrading)
 
@@ -25,6 +31,7 @@ All notable changes to `@edge-protocol/sdk` are documented here.
 - Error messages claimed a transaction was not submitted when that was unknown.
 - A rejected async event listener caused an unhandled rejection.
 - `WalrusAudit.write()` threw while reading the result of a successful upload.
+- A comment claimed the Fireblocks compliance adapter used Fireblocks' internal screening APIs. It only calls your function.
 - React hooks did not refetch when `network` changed.
 - The published package contained stale test and e2e files.
 
@@ -34,6 +41,7 @@ All notable changes to `@edge-protocol/sdk` are documented here.
 - Optional `digest` and `abortCode` on `error` outcomes.
 - `PolicyEngine.isValidAmount()`; `verifyFn` receives the raw token; `PendingIntent.edgePassId`.
 - `enokiApiKey` is optional. `engines.node` is `>=22.12.0`.
+- `SettlementTerms` and `SettlementRequest` types; error codes `NO_SETTLEMENT_TERMS` and `SETTLEMENT_TERMS_CHANGED`.
 
 ---
 
@@ -88,7 +96,7 @@ Enterprise hardening release. No breaking changes to the public `EdgePass`/`Poli
 - **`@mysten/walrus` v1.2.3** — unlocks real, decentralized on-chain audit storage.
 - **`WalrusAudit`** — immutable, content-addressed audit logs written directly to Walrus mainnet, with a Walrus blob ID per write.
 - **`IdempotencyRegistry` + `createWithFireblocks()`** — hardened replacement for `withFireblocks()`. Two-phase commit: if Fireblocks settlement times out after Sui approves, retry with the same `idempotencyKey` with no double-spend and no lost transactions.
-- **`ComplianceEngine`** — the 6th governance dimension. AML / sanctions / risk screening between Edge approval and settlement, with pluggable providers (Fireblocks native, Chainalysis, or custom).
+- **`ComplianceEngine`** — the 6th governance dimension. AML / sanctions / risk screening between Edge approval and settlement, with adapters for screening functions you supply (Fireblocks, Chainalysis, or custom).
 - **`DynamicIdentityBinding`** — binds an EdgePass to a Dynamic enterprise identity via JWT verification, so an intercepted pass can't be used outside its authorized session.
 - **`withFireblocks()` HOF** — wraps any async settlement call with EdgePass policy enforcement, plus a Fireblocks settlement card in the demo app. (Superseded within this same release by `createWithFireblocks()` above — kept for non-idempotent call sites.)
 - **`x402` template** — `EDGE_TEMPLATES.x402`, alongside integration docs for pairing Edge (policy layer) with x402 (payment rail).

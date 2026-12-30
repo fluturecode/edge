@@ -1,19 +1,19 @@
-# ADR 0002: Release as 2.1.0
+# ADR 0002: Release as 3.0.0
 
-Status: Proposed (2026-12-30)
+Status: Proposed (2026-12-30). Replaces the earlier 2.1.0 proposal.
 
 ## Context
 
-The branch adds exports and optional fields and changes defaults and failure behaviour. `package.json` still says 2.0.0.
+`createWithFireblocks` now requires `resolveSettlement` and refuses request fields that 2.0.0 required (ADR 0016). Defaults and failure behaviour also changed. `package.json` still says 2.0.0.
 
 ## Decision
 
-Propose 2.1.0, with the behaviour changes listed first in the changelog. No version bump until the release scope is approved.
+Propose 3.0.0, with breaking changes listed first in the changelog. No version bump until the release scope is approved.
 
 ## Alternatives
 
-2.0.1: new API surface rules out a patch. 3.0.0: the strict semver reading, since a default changed and `^2.0.0` users receive 2.1.0 automatically. It would protect anyone who depends on denial digests, at the cost of leaving `^2.0.0` users on the unfixed defects until they upgrade by hand.
+2.1.0: not defensible once existing calls stop compiling. A 2.x patch with the non-breaking fixes, then 3.0.0: gets those fixes to `^2.0.0` users, at the cost of maintaining a second branch; worth doing if there are users who cannot upgrade soon.
 
 ## Consequences
 
-Some users may see new `blocked` or `error` results after a routine update. Choose 3.0.0 if any known user relies on the old behaviour. 2.0.0 documentation promised approval resolution in 2.1, which this release does not deliver.
+`^2.0.0` users stay on the known defects until they upgrade by hand. The release should say so, and 2.0.0 can be deprecated on npm. A major release is also the chance to remove the deprecated `EdgePass.withFireblocks`, which is still unbound; that is not done. 2.0.0 documentation promised approval resolution in 2.1, which has not been delivered.

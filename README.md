@@ -65,7 +65,7 @@ The SDK check is a preview that avoids wasted transactions. The contract is the 
 Edge (may this agent spend this?)  →  your orchestration  →  provider or rail (move the money)
 ```
 
-Edge is a policy layer that sits in front of custody and payment rails such as Fireblocks or x402. `createWithFireblocks()` takes your own `settle` callback; no provider SDK is bundled, and no integration here has been certified by the provider. Stripe, Plaid and Zero Hash integrations do not exist.
+Edge is a policy layer that sits in front of custody and payment rails such as Fireblocks or x402. `createWithFireblocks()` takes your own destination lookup and `settle` callback; no provider SDK is bundled, and no integration here has been certified by the provider. Stripe, Plaid and Zero Hash integrations do not exist.
 
 ## Implemented and planned
 
