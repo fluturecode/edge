@@ -1,6 +1,7 @@
 import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { SimulationError } from "@mysten/sui/client";
 import { Transaction } from "@mysten/sui/transactions";
+import { normalizeStructTag } from "@mysten/sui/utils";
 import {
   EdgePassObject,
   EdgePassObjectV2,
@@ -20,6 +21,14 @@ export const EDGE_ERROR_CODES = {
   INVALID_OBJECT_ID:  'INVALID_OBJECT_ID',
   OBJECT_NOT_FOUND:   'OBJECT_NOT_FOUND',
   INVALID_PASS_STATE: 'INVALID_PASS_STATE',
+  /** Failed before the signer was called, or in the signer's pre-flight simulation. */
+  NOT_SUBMITTED:      'NOT_SUBMITTED',
+  /** Reached the chain and aborted. No budget was consumed. */
+  EXECUTION_FAILED:   'EXECUTION_FAILED',
+  /** The transaction may or may not have executed. Reconcile before retrying. */
+  UNKNOWN_STATUS:     'UNKNOWN_STATUS',
+  /** A locally blocked diagnostic call succeeded on chain. Budget was consumed. */
+  UNEXPECTED_EXECUTION: 'UNEXPECTED_EXECUTION',
   UNKNOWN:            'UNKNOWN',
 } as const;
 
@@ -36,7 +45,7 @@ function classifyError(error: unknown): { reason: string; code: EdgeErrorCode } 
     msg.includes('RPC')
   ) {
     return {
-      reason: `Sui network unreachable — transaction was NOT submitted. Check your network connection and NETWORK_URLS config. (${msg})`,
+      reason: `Sui network unreachable — submission status is unknown. Check transaction history before retrying, and check your network connection and NETWORK_URLS config. (${msg})`,
       code: EDGE_ERROR_CODES.NETWORK_FAILURE,
     };
   }
@@ -48,7 +57,7 @@ function classifyError(error: unknown): { reason: string; code: EdgeErrorCode } 
     msg.includes('Invalid user signature')
   ) {
     return {
-      reason: `Transaction signing failed — transaction was NOT submitted. Check your signer credentials. (${msg})`,
+      reason: `Transaction signing failed. Check your signer credentials, and check transaction history before retrying. (${msg})`,
       code: EDGE_ERROR_CODES.SIGNING_FAILURE,
     };
   }
@@ -61,7 +70,7 @@ function classifyError(error: unknown): { reason: string; code: EdgeErrorCode } 
   }
 
   return {
-    reason: `Unexpected error — transaction was NOT submitted. (${msg})`,
+    reason: `Unexpected error — submission status is unknown. Check transaction history before retrying. (${msg})`,
     code: EDGE_ERROR_CODES.UNKNOWN,
   };
 }
@@ -123,6 +132,31 @@ function extractAbortInfo(
   return { reachedChain: true, digest, abortCode: regexAbortCode };
 }
 
+/**
+ * Signers must throw when execution fails and resolve with a digest only on
+ * success. This catches the two common violations: returning a raw failed
+ * result, and returning no digest at all.
+ */
+export function readSignerResult(
+  result: unknown
+): { ok: true; digest: string } | { ok: false; digest?: string; reason: string } {
+  const r = result as {
+    digest?: string;
+    $kind?: string;
+    effects?: { status?: { status?: string; success?: boolean } };
+  } | null | undefined;
+  const digest = typeof r?.digest === 'string' && r.digest ? r.digest : undefined;
+  const status = r?.effects?.status;
+
+  if (r?.$kind === 'FailedTransaction' || status?.status === 'failure' || status?.success === false) {
+    return { ok: false, digest, reason: 'Signer returned a failed transaction result.' };
+  }
+  if (!digest) {
+    return { ok: false, reason: 'Signer returned no transaction digest.' };
+  }
+  return { ok: true, digest };
+}
+
 export class ExecutionEngine {
   private client: SuiGrpcClient;
   private network: Network;
@@ -140,7 +174,7 @@ export class ExecutionEngine {
   // fetches of the same object don't keep re-waiting.
   private pendingWrites: Map<string, string> = new Map();
 
-  constructor(network: Network, onChainDenials = true) {
+  constructor(network: Network, onChainDenials = false) {
     this.network = network;
     this.onChainDenials = onChainDenials;
     this.client = new SuiGrpcClient({
@@ -223,28 +257,34 @@ export class ExecutionEngine {
     const validation = PolicyEngine.validate(pass, request);
 
     if (!validation.allowed) {
-      if (!this.onChainDenials) {
+      if (!this.onChainDenials || !PolicyEngine.isValidAmount(request.amount)) {
         return { status: 'blocked', reason: validation.reason, auto: false };
       }
 
-      // Submit anyway — the Move module will abort, and the abort is a
-      // verifiable on-chain record of the denial.
+      // Diagnostic mode submits a real call. It can succeed if chain state
+      // differs from the snapshot or the local clock.
       try {
         const tx = this.buildPTB(pass, request);
-        const result = await signer.signAndExecute(tx);
-        return { status: 'blocked', reason: validation.reason, digest: result.digest, auto: false };
+        const result = readSignerResult(await signer.signAndExecute(tx));
+        if (result.digest) this.registerWrite(pass.id, result.digest);
+        if (!result.ok) {
+          return { status: 'error', reason: result.reason, code: EDGE_ERROR_CODES.UNKNOWN_STATUS, digest: result.digest, auto: false };
+        }
+        return {
+          status: 'error',
+          code:   EDGE_ERROR_CODES.UNEXPECTED_EXECUTION,
+          digest: result.digest,
+          reason: `A call that failed the local check (${validation.reason}) succeeded on chain and consumed budget. Reconcile ${result.digest}.`,
+          auto:   false,
+        };
       } catch (error) {
         const abortInfo = extractAbortInfo(error);
         if (!abortInfo.reachedChain) {
-          // No digest means this never became a real, independently
-          // verifiable on-chain record (see extractAbortInfo's doc comment
-          // for why that's structurally impossible to confuse with a real
-          // denial here). Reporting `blocked` anyway would look exactly like
-          // a verified on-chain denial to a caller checking outcome.digest —
-          // surface it as `error` instead.
+          // Without a digest there is no on-chain record, so this must not
+          // look like a verified denial.
           const { reason, code } = classifyError(error);
           const hint = abortInfo.predictedAbortCode !== undefined
-            ? ` A client-side simulation predicted Move abort code ${abortInfo.predictedAbortCode}, but the transaction was never submitted, so this cannot be treated as a verified on-chain denial.`
+            ? ` A client-side simulation predicted Move abort code ${abortInfo.predictedAbortCode}, but no digest was returned, so this is not a verified on-chain denial.`
             : '';
           return { status: 'error', reason: reason + hint, code, auto: false };
         }
@@ -257,12 +297,44 @@ export class ExecutionEngine {
     }
 
     // ── Step 2: On-chain execution ─────────────────────────────────────────
+    let tx: Transaction;
     try {
-      const tx = this.buildPTB(pass, request);
-      const result = await signer.signAndExecute(tx);
-      this.registerWrite(pass.id, result.digest);
+      tx = this.buildPTB(pass, request);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      return { status: 'error', reason: `Nothing was submitted. ${msg}`, code: EDGE_ERROR_CODES.NOT_SUBMITTED, auto: false };
+    }
+
+    try {
+      const result = readSignerResult(await signer.signAndExecute(tx));
+      if (result.digest) this.registerWrite(pass.id, result.digest);
+      if (!result.ok) {
+        return { status: 'error', reason: `${result.reason} Reconcile before retrying.`, code: EDGE_ERROR_CODES.UNKNOWN_STATUS, digest: result.digest, auto: false };
+      }
       return { status: 'approved', digest: result.digest, auto: true };
     } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const abortInfo = extractAbortInfo(error);
+
+      if (error instanceof SimulationError) {
+        return { status: 'error', reason: `Pre-flight simulation failed; nothing was submitted. (${msg})`, code: EDGE_ERROR_CODES.NOT_SUBMITTED, auto: false };
+      }
+
+      if (abortInfo.reachedChain) {
+        this.registerWrite(pass.id, abortInfo.digest);
+        const aborted = abortInfo.abortCode !== undefined;
+        return {
+          status:    'error',
+          code:      aborted ? EDGE_ERROR_CODES.EXECUTION_FAILED : EDGE_ERROR_CODES.UNKNOWN_STATUS,
+          reason:    aborted
+            ? `Transaction ${abortInfo.digest} aborted on chain. (${msg})`
+            : `Status of transaction ${abortInfo.digest} is unknown. Reconcile before retrying. (${msg})`,
+          digest:    abortInfo.digest,
+          abortCode: abortInfo.abortCode,
+          auto:      false,
+        };
+      }
+
       const { reason, code } = classifyError(error);
       return { status: 'error', reason, code, auto: false };
     }
@@ -383,6 +455,18 @@ export class ExecutionEngine {
 
       const fields = object.json;
       const isV2 = object.type?.includes('::edge_pass_v2::') ?? ('issuer' in fields && 'agent' in fields);
+
+      // Any package can define an `edge_pass_v2` module, so check the full
+      // type against the configured package before trusting the fields.
+      const moduleName = isV2 ? 'edge_pass_v2' : 'edge_pass';
+      const structName = isV2 ? 'EdgePassV2' : 'EdgePass';
+      const packageId = EDGE_PACKAGE_ID[this.network]?.[isV2 ? 'v2' : 'v1'];
+      if (!packageId || normalizeStructTag(object.type) !== normalizeStructTag(`${packageId}::${moduleName}::${structName}`)) {
+        throw new Error(
+          `EdgePass.fetch: object ${objectId} has type "${object.type}", which is not the ` +
+          `${structName} type of the configured ${this.network} package.`
+        );
+      }
 
       if (isV2) {
         const requiredFields = [

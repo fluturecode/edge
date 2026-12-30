@@ -14,7 +14,7 @@ import {
   isV2,
 } from "../utils/types";
 import { PolicyEngine } from "./PolicyEngine";
-import { ExecutionEngine } from "./ExecutionEngine";
+import { ExecutionEngine, readSignerResult } from "./ExecutionEngine";
 import {
   NETWORK_URLS,
   EDGE_PACKAGE_ID,
@@ -57,7 +57,7 @@ export class EdgePass {
       network: config.network as 'mainnet' | 'testnet' | 'devnet',
       baseUrl: NETWORK_URLS[config.network],
     });
-    this.engine = new ExecutionEngine(config.network, config.onChainDenials ?? true);
+    this.engine = new ExecutionEngine(config.network, config.onChainDenials ?? false);
   }
 
   // ── Event system ──────────────────────────────────────────────────────────────
@@ -83,10 +83,13 @@ export class EdgePass {
     const listeners = this.listeners.get(payload.type);
     if (!listeners) return;
     for (const listener of listeners) {
-      try {
-        listener(payload);
-      } catch (e) {
+      const report = (e: unknown) =>
         console.error(`EdgePass event listener error (${payload.type}):`, e);
+      try {
+        // Listeners may be async; a rejection must not go unhandled.
+        Promise.resolve(listener(payload)).catch(report);
+      } catch (e) {
+        report(e);
       }
     }
   }
@@ -127,7 +130,7 @@ export class EdgePass {
    * @deprecated Use createWithFireblocks() from '@edge-protocol/sdk' instead.
    * Adds idempotency, compliance screening, Dynamic identity binding,
    * and structured audit trails. This method is kept for backwards
-   * compatibility but will be removed in v2.0.0.
+   * compatibility and may be removed in a future major version.
    */
   static withFireblocks<TSettlement>(
     pass: EdgePassObjectV2,
@@ -212,6 +215,17 @@ export class EdgePass {
     // ordering) that the contract doesn't need to enforce but that would
     // otherwise silently misconfigure escalation routing.
     if (!passConfig.agent) throw new Error('EdgePass.create: agent is required');
+    for (const field of ['budget', 'maxPerTransaction', 'escalateAbove'] as const) {
+      const value = passConfig[field];
+      if (typeof value !== 'bigint' || value < BigInt(0) || value > BigInt('18446744073709551615')) {
+        throw new Error(`EdgePass.create: ${field} must be a non-negative bigint that fits a u64`);
+      }
+    }
+    for (const field of ['velocityCap', 'velocityWindowMs', 'expiryMs'] as const) {
+      if (!Number.isSafeInteger(passConfig[field]) || passConfig[field] < 0) {
+        throw new Error(`EdgePass.create: ${field} must be a non-negative integer`);
+      }
+    }
     if (passConfig.budget <= BigInt(0)) throw new Error('EdgePass.create: budget must be greater than 0');
     if (passConfig.maxPerTransaction <= BigInt(0)) throw new Error('EdgePass.create: maxPerTransaction must be greater than 0');
     if (passConfig.escalateAbove > passConfig.maxPerTransaction) {
@@ -415,6 +429,10 @@ export class EdgePass {
     }
 
     const result = await signer.signAndExecute(tx);
+    const checked = readSignerResult(result);
+    if (!checked.ok) {
+      throw new Error(`EdgePass.revoke: ${checked.reason} The pass may still be active — verify before relying on revocation.`);
+    }
     // Same read-after-write hazard as execute()/create() — a subsequent
     // sdk.fetch(pass.id) (e.g. to confirm `active: false`) shouldn't race
     // the fullnode.

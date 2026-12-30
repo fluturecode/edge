@@ -1,7 +1,8 @@
 // ── Core ───────────────────────────────────────────────────────────────────────
 export { EdgePass } from './core/EdgePass';
 export { PolicyEngine } from './core/PolicyEngine';
-export { ExecutionEngine } from './core/ExecutionEngine';
+export { ExecutionEngine, EDGE_ERROR_CODES } from './core/ExecutionEngine';
+export type { EdgeErrorCode } from './core/ExecutionEngine';
 
 // ── v1.0.0 — Enterprise hardening ─────────────────────────────────────────────
 
