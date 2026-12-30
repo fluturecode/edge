@@ -1,14 +1,14 @@
 # ADR 0002: Release as 3.0.0
 
-Status: Proposed (2026-12-30). Replaces the earlier 2.1.0 proposal.
+Status: Accepted (2026-12-30). Replaces the earlier 2.1.0 proposal.
 
 ## Context
 
-`createWithFireblocks` now requires `resolveSettlement` and refuses request fields that 2.0.0 required (ADR 0016). Defaults and failure behaviour also changed. `package.json` still says 2.0.0.
+`createWithFireblocks` now requires `resolveSettlement` and refuses request fields that 2.0.0 required (ADR 0016). Defaults and failure behaviour also changed.
 
 ## Decision
 
-Propose 3.0.0, with breaking changes listed first in the changelog. No version bump until the release scope is approved.
+Release as 3.0.0, with breaking changes listed first in the changelog. Pushing, tagging and publishing are separate approvals.
 
 ## Alternatives
 

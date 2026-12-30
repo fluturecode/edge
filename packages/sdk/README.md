@@ -23,7 +23,7 @@ npm install @edge-protocol/sdk
 
 Requires Node.js 22.12 or later (`@mysten/sui` is ESM-only). Works from ES modules and CommonJS. The React hooks at `@edge-protocol/sdk/react` need React 18 or later.
 
-> **On 2.0.0?** Only `require()` works, and `onChainDenials` defaults to `true`, which submits rejected requests to the chain. Set `onChainDenials: false`. Both are fixed in the next release; see the changelog.
+> **Upgrading from 2.0.0?** 3.0.0 has breaking changes to `createWithFireblocks`, `parseDynamicJWT` and `onChainDenials`, and removes `EdgePass.withFireblocks`. Read the [changelog](CHANGELOG.md) first.
 
 ## Try it locally (no keys, no network)
 

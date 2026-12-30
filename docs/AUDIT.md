@@ -137,7 +137,7 @@ The SDK imports no Fireblocks, Chainalysis or Dynamic libraries, so the coupling
 
 ## Recommended version: 3.0.0
 
-`createWithFireblocks` has a new required option and refuses fields it used to require, so callers must change code. That is a major release under semantic versioning. `^2.0.0` users will not receive these fixes until they upgrade, so say so in the release notes and consider deprecating 2.0.0 on npm. The version in `package.json` is unchanged.
+`createWithFireblocks` has a new required option and refuses fields it used to require, so callers must change code. That is a major release under semantic versioning. `^2.0.0` users will not receive these fixes until they upgrade, so say so in the release notes and consider deprecating 2.0.0 on npm. `packages/sdk/package.json` is set to 3.0.0; publishing is covered in [RELEASE.md](RELEASE.md).
 
 2.0.0 docs promised approval resolution "in 2.1". This release does not include it.
 

@@ -1,6 +1,6 @@
 {
   "name": "@edge-protocol/sdk",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Delegated spending authorization for AI agents: TypeScript SDK for Sui EdgePass policy enforcement.",
   "license": "MIT",
   "main": "dist/index.js",

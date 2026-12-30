@@ -4,7 +4,7 @@ All notable changes to `@edge-protocol/sdk` are documented here.
 
 ---
 
-## [Unreleased] — proposed 3.0.0
+## [3.0.0] — 2026-12-30
 
 ### Breaking
 

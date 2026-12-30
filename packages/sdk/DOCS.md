@@ -2,7 +2,7 @@
 
 > Delegated spending authorization for AI agents on Sui. Give agents your rules, not your keys.
 >
-> v2 passes exist on **testnet** only. Authorization does not move funds. This reference describes the release after 2.0.0; see the [changelog](CHANGELOG.md) for differences.
+> v2 passes exist on **testnet** only. Authorization does not move funds. This reference describes 3.0.0; see the [changelog](CHANGELOG.md) for differences.
 
 ```bash
 pnpm add @edge-protocol/sdk
@@ -80,7 +80,7 @@ Every `sdk.execute()` returns one of four outcomes:
 ❌ error      — not authorized, or the result is unknown; check `code`
 ```
 
-> **Escalation is notify-only in 2.0.0.** `escalated` is a terminal outcome — `execute()` returns it and stops; nothing is submitted to chain, and there is currently no way to actually execute the transaction after a human approves it. Calling `execute()` again with the same request just returns `escalated` a second time (the check is purely `amount > escalateAbove`, with no notion anywhere of "already approved"). There is deliberately no "approved" flag the caller can set. See [Approving an escalated payment](#approving-an-escalated-payment).
+> **Escalation is notify-only.** `escalated` is a terminal outcome — `execute()` returns it and stops; nothing is submitted to chain, and there is currently no way to actually execute the transaction after a human approves it. Calling `execute()` again with the same request just returns `escalated` a second time (the check is purely `amount > escalateAbove`, with no notion anywhere of "already approved"). There is deliberately no "approved" flag the caller can set. See [Approving an escalated payment](#approving-an-escalated-payment).
 
 ### MIST
 
@@ -778,7 +778,7 @@ type TransactionOutcome =
   | { status: 'error';     reason: string; code?: string; digest?: string; abortCode?: number; auto: false };
 ```
 
-`escalated` has no `digest` field by design — it's a terminal state in 2.0.0, not a pending one. There is no resolve-after-approval call that turns an `escalated` outcome into an `approved` one; a resolve path is on the roadmap. See [Transaction Outcomes](#transaction-outcomes) above.
+`escalated` has no `digest` field by design — it's a terminal state, not a pending one. There is no resolve-after-approval call that turns an `escalated` outcome into an `approved` one; a resolve path is on the roadmap. See [Transaction Outcomes](#transaction-outcomes) above.
 
 `digest`/`abortCode` on `blocked` are only present when `onChainDenials` is enabled (default `false`) and the denial was actually recorded as an aborted transaction — see [Move Contract](#move-contract) for how `abortCode` maps to `ABORT_CODES`.
 
