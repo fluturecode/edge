@@ -2,10 +2,11 @@
 // callbacks and chain reads are all mocked.
 
 import { EdgePass } from './core/EdgePass';
+import { readFileSync } from 'fs';
 import { PolicyEngine } from './core/PolicyEngine';
 import { IdempotencyRegistry } from './core/IdempotencyRegistry';
 import { createWithFireblocks } from './core/withFireblocks';
-import { ComplianceEngine, createChainalysisProvider } from './compliance/ComplianceEngine';
+import { ComplianceEngine, createChainalysisProvider, createFireblocksComplianceProvider } from './compliance/ComplianceEngine';
 import { parseDynamicJWT } from './compliance/DynamicIdentityBinding';
 import { WalrusAudit } from './audit/WalrusAudit';
 import { EdgePassObjectV2, TransactionRequest } from './utils/types';
@@ -58,8 +59,15 @@ const sdkWith = (extra: Record<string, unknown> = {}) =>
   new EdgePass({ network: 'testnet', enokiApiKey: 'test', ...extra });
 
 const paymentRequest = (over: Record<string, unknown> = {}) => ({
-  merchant: MERCHANT, amount: 100n, amountUSD: '1.00', destinationAddress: pad('d'), ...over,
-});
+  merchant: MERCHANT, amount: 100n, ...over,
+}) as any;
+
+// Application-owned terms: (merchant, amount) -> destination and settlement value.
+const DESTINATION = pad('d');
+const lookup = (merchant: string, amount: bigint) =>
+  merchant === MERCHANT && (amount === 100n || amount === 200n)
+    ? { destinationAddress: DESTINATION, amountUSD: '1.00' }
+    : undefined;
 
 async function main() {
   console.log('\n📋 Amount validation');
@@ -176,7 +184,7 @@ async function main() {
 
   const wrap = (signer: ReturnType<typeof makeSigner>, settle: () => Promise<unknown>,
                 registry = new IdempotencyRegistry(), key = 'invoice-1', pass = makePass()) =>
-    createWithFireblocks(pass, signer, sdkWith(), { idempotencyKey: key, registry, settle });
+    createWithFireblocks(pass, signer, sdkWith(), { idempotencyKey: key, registry, settle, resolveSettlement: lookup } as any);
 
   await test('retry after a settlement failure does not consume budget again', async () => {
     const signer = makeSigner();
@@ -236,6 +244,144 @@ async function main() {
     const resumed = await wrap(signer, failing, registry, 'invoice-1', makePass({ active: false }))(paymentRequest());
     equal(resumed.outcome.status, 'blocked', 'status');
     equal(settlements, 1, 'settlements');
+  });
+
+  console.log('\n📋 Application-owned settlement terms');
+
+  // Records what reached the signer and the settlement callback.
+  const harness = (extra: Record<string, unknown> = {}) => {
+    const signer = makeSigner();
+    const settled: any[] = [];
+    const registry = new IdempotencyRegistry();
+    const run = createWithFireblocks(makePass(), signer, sdkWith(), {
+      idempotencyKey: 'invoice-1', registry, resolveSettlement: lookup,
+      settle: async (approved: any) => { settled.push(approved); return 'ok'; },
+      ...extra,
+    } as any);
+    return { signer, settled, registry, run };
+  };
+
+  for (const field of ['destinationAddress', 'amountUSD']) {
+    await test(`a request that supplies ${field} is refused before any on-chain call`, async () => {
+      const h = harness();
+      const result = await h.run(paymentRequest({ [field]: field === 'amountUSD' ? '999999' : pad('bad') }));
+      equal(result.outcome.status, 'error', 'status');
+      equal((result.outcome as any).code, 'UNTRUSTED_SETTLEMENT_FIELDS', 'code');
+      equal(h.signer.calls, 0, 'authorizations');
+      equal(h.settled.length, 0, 'settlements');
+    });
+  }
+
+  await test('settle receives the looked-up destination and settlement value', async () => {
+    const h = harness();
+    await h.run(paymentRequest());
+    equal(h.settled[0]?.destinationAddress, DESTINATION, 'destination');
+    equal(h.settled[0]?.amountUSD, '1.00', 'amountUSD');
+  });
+
+  for (const [label, resolveSettlement] of [
+    ['has no entry', () => undefined],
+    ['has an incomplete entry', () => ({ destinationAddress: '', amountUSD: '1.00' })],
+    ['throws', () => { throw new Error('db down'); }],
+  ] as const) {
+    await test(`a payment whose lookup ${label} is refused before any on-chain call`, async () => {
+      const h = harness({ resolveSettlement });
+      const result = await h.run(paymentRequest());
+      equal((result.outcome as any).code, 'NO_SETTLEMENT_TERMS', 'code');
+      equal(h.signer.calls, 0, 'authorizations');
+      equal(h.settled.length, 0, 'settlements');
+    });
+  }
+
+  await test('createWithFireblocks requires a settlement lookup', () => {
+    let threw = false;
+    try {
+      createWithFireblocks(makePass(), makeSigner(), sdkWith(), { idempotencyKey: 'k', settle: async () => 'ok' } as any);
+    } catch { threw = true; }
+    equal(threw, true, 'threw');
+  });
+
+  await test('mutating the request after the call starts does not change the payment', async () => {
+    const request = paymentRequest();
+    const h = harness({
+      resolveSettlement: async (merchant: string, amount: bigint) => {
+        const terms = lookup(merchant, amount);
+        request.merchant = OTHER_MERCHANT;
+        request.amount = 200n;
+        return terms;
+      },
+    });
+    await h.run(request);
+    equal(h.settled[0]?.merchant, MERCHANT, 'merchant');
+    equal(h.settled[0]?.amount, 100n, 'amount');
+  });
+
+  await test('changed settlement terms stop a resumed settlement', async () => {
+    let destination = DESTINATION;
+    const seen: string[] = [];
+    const h = harness({
+      resolveSettlement: () => ({ destinationAddress: destination, amountUSD: '1.00' }),
+      settle: async (approved: any) => { seen.push(approved.destinationAddress); throw new Error('timeout'); },
+    });
+    await h.run(paymentRequest());
+    destination = pad('e');
+    const second = await h.run(paymentRequest());
+    equal((second.outcome as any).code, 'SETTLEMENT_TERMS_CHANGED', 'code');
+    equal(seen.length, 1, 'settlement attempts');
+  });
+
+  console.log('\n📋 Screening before authorization');
+
+  const screening = (result: { riskScore: number; isSanctioned: () => boolean }, log: string[]) =>
+    new ComplianceEngine({
+      providers: [createFireblocksComplianceProvider(async address => {
+        log.push(`screen ${address}`);
+        return { riskScore: result.riskScore, isSanctioned: result.isSanctioned(), amlFlags: [] };
+      })],
+    });
+
+  await test('screening runs on the looked-up destination before the signer', async () => {
+    const log: string[] = [];
+    const signer = makeSigner(async () => { log.push('sign'); return { digest: 'DIGEST' }; });
+    await createWithFireblocks(makePass(), signer, sdkWith(), {
+      idempotencyKey: 'k', registry: new IdempotencyRegistry(), resolveSettlement: lookup,
+      compliance: screening({ riskScore: 0, isSanctioned: () => false }, log),
+      settle: async () => 'ok',
+    } as any)(paymentRequest());
+    equal(log.join(', '), `screen ${DESTINATION}, sign`, 'order');
+  });
+
+  for (const [label, riskScore, sanctioned, status] of [
+    ['block', 100, true, 'blocked'], ['review', 70, false, 'escalated'],
+  ] as const) {
+    await test(`a compliance ${label} makes no on-chain call`, async () => {
+      const h = harness({ compliance: screening({ riskScore, isSanctioned: () => sanctioned }, []) });
+      const result = await h.run(paymentRequest());
+      equal(result.outcome.status, status, 'status');
+      equal(h.signer.calls, 0, 'authorizations');
+      equal(h.settled.length, 0, 'settlements');
+      equal(h.registry.get('invoice-1'), undefined, 'recorded intent');
+    });
+  }
+
+  await test('a resumed settlement is screened again', async () => {
+    let sanctioned = false;
+    let attempts = 0;
+    const h = harness({
+      compliance: screening({ riskScore: 0, isSanctioned: () => sanctioned }, []),
+      settle: async () => { attempts++; throw new Error('timeout'); },
+    });
+    await h.run(paymentRequest());
+    sanctioned = true;
+    const second = await h.run(paymentRequest());
+    equal(second.outcome.status, 'blocked', 'status');
+    equal(attempts, 1, 'settlement attempts');
+    equal(h.signer.calls, 1, 'authorizations');
+  });
+
+  await test('the source does not claim to call Fireblocks internal screening APIs', () => {
+    const source = readFileSync(`${__dirname}/compliance/ComplianceEngine.ts`, 'utf8');
+    equal(/internal[^\n]*screening APIs|Built-in Fireblocks/i.test(source), false, 'claim present');
   });
 
   console.log('\n📋 Compliance and identity');
